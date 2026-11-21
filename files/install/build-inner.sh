@@ -54,9 +54,11 @@ fail() {
 	exit 1
 }
 
-sets=/var/tmp/sets
+# mktemp -d makes a root-only (0700) directory, so nobody can swap a set
+# between the signature check and extraction. /var/tmp holds the 600 MB.
+work=$(mktemp -d /var/tmp/build-inner.XXXXXXXXXX)
+sets=$work/sets
 mnt=/mnt
-work=$(mktemp -d)
 vol=
 mounted=
 
@@ -68,7 +70,7 @@ cleanup() {
 	if [ -n "$vol" ]; then
 		bioctl -d "$vol" 2>/dev/null || true
 	fi
-	rm -rf "$sets" "$work"
+	rm -rf "$work"
 	exit "$rc"
 }
 trap cleanup EXIT
@@ -83,8 +85,7 @@ if disklabel "$disk" | grep -q '^ *[a-p]: .*RAID'; then
 fi
 
 # Fetch and verify everything before the disk is touched.
-rm -rf "$sets"
-mkdir -p "$sets"
+mkdir "$sets"
 for f in SHA256.sig $INNER_SETS; do
 	if ! ftp -MV -o "$sets/$f" "$SETS_URL/$f" >/dev/null 2>&1; then
 		say "cannot fetch $SETS_URL/$f"
