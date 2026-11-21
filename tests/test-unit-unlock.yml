@@ -1,0 +1,22 @@
+---
+- name: Unit test for the outer unlock forced command
+  hosts: builder
+  gather_facts: false
+  tasks:
+    - name: Copy script and test
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0500"
+      loop:
+        - { src: ../files/outer/unlock.sh, dest: /tmp/unlock.sh }
+        - { src: unit/test-unlock.sh, dest: /tmp/test-unlock.sh }
+
+    - name: Run unit test
+      ansible.builtin.command: sh /tmp/test-unlock.sh /tmp/unlock.sh
+      register: result
+      changed_when: false
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg: "{{ result.stdout_lines }}"
