@@ -1,0 +1,76 @@
+---
+# Enrollment whose first unlock fails must not leave the decrypted inner
+# volume attached on the outer system. Needs a freshly finalized lab target
+# (no inner system yet) and no lab keydisk file; leaves the target unlocked.
+- name: Failed first unlock during enrollment
+  hosts: lab-outer
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    unlock_env:
+      BASTION_KEYDISK_DIR: "{{ lookup('env', 'HOME') }}/.cache/ansible-bastion-openbsd/lab-keys"
+      BASTION_AGE_IDENTITY: "{{ repo }}/.vagrant/lab-age.key"
+      BASTION_UNLOCK_KEY: "{{ repo }}/.vagrant/lab_unlock_ed25519"
+    wrong_key: "{{ repo }}/.vagrant/wrong_ed25519"
+  tasks:
+    - name: The target has no inner system yet
+      ansible.builtin.raw: |
+        disklabel {{ outer_disk }} | grep -q RAID && { echo "needs a fresh target"; exit 1; }
+        exit 0
+      changed_when: false
+
+    - name: Make a key the outer system does not know
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C wrong -f {{ wrong_key }}
+      args:
+        creates: "{{ wrong_key }}"
+      delegate_to: localhost
+
+    - name: Build the inner system
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/build-inner.yml -l {{ inventory_hostname }}
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Enroll with an unlock key the outer system refuses
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/enroll.yml -l {{ inventory_hostname }}
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env | combine({'BASTION_UNLOCK_KEY': wrong_key}) }}"
+      delegate_to: localhost
+      register: enroll
+      failed_when: enroll.rc == 0 or 'first unlock failed' not in enroll.stdout
+      changed_when: true
+
+    - name: Outer system comes back from the reboot
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ outer_ssh_port }}"
+        delay: 10
+        timeout: 600
+      delegate_to: localhost
+
+    - name: No inner volume attached, keydisk zeroed, no boot.conf
+      ansible.builtin.raw: |
+        test -z "$(bioctl softraid0 2>/dev/null)" || { echo "volume attached"; exit 1; }
+        test ! -e /etc/boot.conf || { echo "boot.conf present"; exit 1; }
+        s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
+        z=$(dd if=/dev/zero bs=512 count="$s" 2>/dev/null | sha256 -q)
+        k=$(dd if=/dev/r{{ outer_disk }}d bs=512 count="$s" 2>/dev/null | sha256 -q)
+        [ "$k" = "$z" ] || { echo "keydisk not zero"; exit 1; }
+      changed_when: false
+
+    - name: Unlock by hand with the right key
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock lab"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Inner system comes up
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        timeout: 900
+      delegate_to: localhost

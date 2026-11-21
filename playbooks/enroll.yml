@@ -125,16 +125,34 @@
         [ "$k" = "$z" ] || { echo "keydisk did not read back as zeros"; exit 1; }
       changed_when: true
 
+    # build-inner left the volume attached (bioctl -d would mark it
+    # no-auto-assemble). The unlock reboot drops it; if the unlock fails,
+    # reboot the outer system instead so the decrypted volume does not stay
+    # attached. With the keydisk zeroed, the kernel cannot assemble it again.
     - name: First unlock
-      ansible.builtin.command:
-        cmd: "{{ repo }}/bin/unlock {{ host }}"
-        chdir: "{{ repo }}"
-      delegate_to: localhost
-      changed_when: true
+      block:
+        - name: Unlock
+          ansible.builtin.command:
+            cmd: "{{ repo }}/bin/unlock {{ host }}"
+            chdir: "{{ repo }}"
+          delegate_to: localhost
+          changed_when: true
 
-    - name: Inner system comes up
-      ansible.builtin.wait_for:
-        host: "{{ ansible_host }}"
-        port: "{{ inner_ssh_port }}"
-        timeout: 900
-      delegate_to: localhost
+        - name: Inner system comes up
+          ansible.builtin.wait_for:
+            host: "{{ ansible_host }}"
+            port: "{{ inner_ssh_port }}"
+            timeout: 900
+          delegate_to: localhost
+      rescue:
+        - name: Reboot the outer system to drop the attached inner volume
+          ansible.builtin.raw: shutdown -r now
+          changed_when: true
+          failed_when: false
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: >-
+              enrolled, but the first unlock failed; the outer system was
+              rebooted to drop the attached inner volume. Run bin/unlock {{ host }}
+              by hand once the outer system is back.
