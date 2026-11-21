@@ -1,0 +1,51 @@
+---
+# Forced same-release sysupgrade of the lab inner system through
+# unlock --upgrade, then patches and the unlock acceptance test again.
+# Expects an unlocked lab target.
+- name: Inner upgrade cycle on the lab target
+  hosts: lab
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    unlock_env:
+      BASTION_KEYDISK_DIR: "{{ lookup('env', 'HOME') }}/.cache/ansible-bastion-openbsd/lab-keys"
+      BASTION_AGE_IDENTITY: "{{ repo }}/.vagrant/lab-age.key"
+      BASTION_UNLOCK_KEY: "{{ repo }}/.vagrant/lab_unlock_ed25519"
+  tasks:
+    - name: Kernel timestamp before
+      ansible.builtin.raw: stat -f %m /bsd
+      register: before
+      changed_when: false
+
+    - name: Upgrade
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/upgrade-inner.yml -l {{ inventory_hostname }} -e sysupgrade_flags=-f
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Kernel timestamp after
+      ansible.builtin.raw: stat -f %m /bsd
+      register: after
+      changed_when: false
+
+    - name: The upgrade installed a new kernel
+      ansible.builtin.assert:
+        that: (after.stdout | trim | int) > (before.stdout | trim | int)
+        fail_msg: "/bsd mtime {{ before.stdout | trim }} -> {{ after.stdout | trim }}"
+
+    - name: Patch both layers
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/patch.yml -l {{ inventory_hostname }},{{ inventory_hostname }}-outer
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Unlock flow still works
+      ansible.builtin.command:
+        cmd: ansible-playbook tests/test-unlock.yml
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      changed_when: true

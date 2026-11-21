@@ -2,7 +2,7 @@
 swap 1G
 /tmp 1G
 /var 2G-4G 10%
-/usr 2G
+/usr 4G
 /usr/local 2G-6G 10%
 /home 1G-2G 5%
 /var/log/sessions 2G-* 75%

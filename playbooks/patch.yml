@@ -1,0 +1,65 @@
+---
+# Binary patches for whichever layer is up: the outer system while the host
+# is locked, the inner system once it is unlocked. syspatch exits 2 when
+# there was nothing to install, and asks to be run again after patching
+# itself.
+# rc(8) starts reorder_kernel in the background after sshd is already up;
+# a syspatch relink running alongside it breaks both. Wait until this boot's
+# relink is done (log newer than boot time, no reorder_kernel running).
+# ponytail: 10 minute ceiling, then go ahead anyway.
+- name: Patch the outer system
+  hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: Apply binary patches
+      ansible.builtin.raw: |
+        bt=$(sysctl -n kern.boottime)
+        i=0
+        while [ $i -lt 120 ]; do
+          if ! pgrep -qf /usr/libexec/reorder_kernel; then
+            m=$(stat -f %m /usr/share/relink/kernel/*/relink.log 2>/dev/null | sort -n | tail -1)
+            [ "${m:-0}" -ge "$bt" ] && break
+          fi
+          sleep 5
+          i=$((i + 1))
+        done
+        out=$(syspatch 2>&1); rc=$?
+        printf '%s\n' "$out"
+        case $out in *"run it again"*) syspatch; rc=$? ;; esac
+        exit $rc
+      register: patched
+      changed_when: patched.rc == 0
+      failed_when: patched.rc not in [0, 2]
+
+- name: Patch the inner system
+  hosts: "{{ target_host if target_host is defined else 'inner' }}"
+  gather_facts: false
+  ignore_unreachable: true
+  become: true
+  tasks:
+    - name: Bootstrap Python
+      ansible.builtin.raw: test -x /usr/local/bin/python3 || pkg_add -I python%3
+      register: python
+      changed_when: "'python' in python.stdout"
+
+    - name: Apply binary patches
+      ansible.builtin.shell: |
+        set -o pipefail
+        bt=$(sysctl -n kern.boottime)
+        i=0
+        while [ $i -lt 120 ]; do
+          if ! pgrep -qf /usr/libexec/reorder_kernel; then
+            m=$(stat -f %m /usr/share/relink/kernel/*/relink.log 2>/dev/null | sort -n | tail -1)
+            [ "${m:-0}" -ge "$bt" ] && break
+          fi
+          sleep 5
+          i=$((i + 1))
+        done
+        out=$(syspatch 2>&1); rc=$?
+        printf '%s\n' "$out"
+        case $out in *"run it again"*) syspatch; rc=$? ;; esac
+        exit $rc
+      register: patched
+      changed_when: patched.rc == 0
+      failed_when: patched.rc not in [0, 2]

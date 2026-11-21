@@ -20,9 +20,10 @@ ansible_ssh_common_args: >-
   -o UserKnownHostsFile=.ansible/known_hosts
   -o StrictHostKeyChecking=accept-new
 
-# Outer root: twice the measured 8.0 install (about 1 GB with man pages and
-# kernels) plus room for the 600 MB of sets build-inner.sh downloads there.
-outer_root_size: 3G
+# Outer root holds the whole outer system: about 2.1 GB once the kernel
+# relink tree is unpacked (measured on 8.0), plus 600 MB of sets for
+# build-inner.sh and again for its own sysupgrade.
+outer_root_size: 5G
 outer_pf_conn_rate: "10/60"
 
 # The outer system's disk; build-inner adds <disk>d (keydisk) and <disk>e.

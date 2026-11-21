@@ -10,9 +10,9 @@
 # into its metadata (sr_ioctl_deleteraid), after which the kernel never
 # assembles it at boot again and the inner kernel cannot find its root.
 #
-# Sizing, measured on 8.0 (2026-11-21): base80 installs 903 MiB, 875 MiB of
-# it under /usr, man80 31 MiB, the kernels about 70 MB. The template gives
-# /usr 2G, about twice that.
+# Sizing, measured on 8.0 (2026-11-21): a running system uses about 1.9 GB
+# under /usr once the kernel relink tree is unpacked, and a sysupgrade with a
+# 2G /usr died with "file system full". The template gives /usr 4G.
 #
 # Exit status: 0 done, 3 refused (a softraid volume or RAID partitions
 # already exist), 4 sets could not be fetched or verified (disk untouched),

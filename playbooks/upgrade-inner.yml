@@ -1,0 +1,55 @@
+---
+# Release upgrade of the inner system. sysupgrade places /bsd.upgrade on the
+# inner root, but every boot reads the outer boot.conf, so the upgrade boot
+# goes through bin/unlock --upgrade. Needs the BASTION_* unlock variables.
+- name: Upgrade the inner system
+  hosts: inner
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    outer: "{{ hostvars[inventory_hostname ~ '-outer'] }}"
+    sysupgrade_flags: ""
+  tasks:
+    - name: Fetch and verify the new release
+      ansible.builtin.raw: sysupgrade -n {{ sysupgrade_flags }}
+      become: true
+      changed_when: true
+
+    - name: Reboot into the outer system
+      ansible.builtin.raw: shutdown -r now
+      become: true
+      changed_when: true
+      failed_when: false
+
+    - name: Outer system comes up
+      ansible.builtin.wait_for:
+        host: "{{ outer.ansible_host }}"
+        port: "{{ outer_ssh_port }}"
+        timeout: 600
+      delegate_to: localhost
+
+    - name: Unlock into the upgrade kernel
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock --upgrade {{ inventory_hostname }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Upgraded inner system comes up
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        delay: 60
+        timeout: 2400
+      delegate_to: localhost
+
+    - name: Upgrade left nothing behind
+      ansible.builtin.raw: |
+        test ! -e /bsd.upgrade || { echo "/bsd.upgrade still there"; exit 1; }
+        test ! -e /outer/etc/boot.conf || { echo "outer boot.conf still there"; exit 1; }
+        s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
+        z=$(dd if=/dev/zero bs=512 count="$s" 2>/dev/null | sha256 -q)
+        k=$(dd if=/dev/r{{ outer_disk }}d bs=512 count="$s" 2>/dev/null | sha256 -q)
+        [ "$k" = "$z" ] || { echo "keydisk not zero"; exit 1; }
+      become: true
+      changed_when: false
