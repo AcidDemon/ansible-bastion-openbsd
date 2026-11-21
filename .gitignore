@@ -1,0 +1,36 @@
+# Ansible
+*.retry
+.ansible/
+collections/
+ansible_collections/
+
+# Secrets: never commit decrypted material
+.vault_pass
+.vault_password
+*.decrypted
+files/ssh/*
+!files/ssh/.gitkeep
+
+# Lab state and build artifacts
+.vagrant/
+.packer/
+*.iso
+*.img
+*.qcow2
+*.box
+
+# direnv local overrides
+.envrc.local
+
+# Claude / superpowers working files
+.claude/
+.superpowers/
+docs/superpowers/
+CLAUDE.md
+AGENTS.md
+
+# editor / OS cruft
+*.swp
+*~
+.DS_Store
+__pycache__/
