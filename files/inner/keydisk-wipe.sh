@@ -2,10 +2,10 @@
 # Inner boot hook, run from /etc/rc.securelevel: after netstart, before sshd.
 #
 # Resets the outer boot.conf so the next boot lands in the outer system, then
-# zeroes the keydisk. The order matters. A boot.conf that names sr0a with no
-# keydisk on disk stops the loader at a Passphrase: prompt that only the
-# console can answer, so if boot.conf cannot be reset the keydisk stays where
-# it is and the failure goes to syslog.
+# zeroes the keydisk. If boot.conf cannot be reset, the keydisk stays where it
+# is and the failure goes to syslog. A boot.conf that names sr0a with the
+# keydisk zeroed would still boot: the loader skips a keydisk volume whose
+# keydisk is gone and boots the outer system (checked in the lab).
 set -u
 
 dev=${WIPE_DEV:-/dev/rsd0d}
