@@ -12,3 +12,10 @@ inner_ssh_port: 22
 keydisk_age_recipients:
   - age1yubikey1qtkly5zgk75f7fnwkvru2pcaxps2s6z9pxj4r2lygsr3cnm0wfazzr3rvvu
   - age15njtfdg4mmgpz6gmwr8wxeecmu9unujpnz94exq55amw9rfzjqkqywjz2m
+
+# Inventory vars outrank ANSIBLE_SSH_ARGS from the controller's environment.
+# -F /dev/null keeps the controller's ssh_config out of every connection.
+ansible_ssh_common_args: >-
+  -F /dev/null
+  -o UserKnownHostsFile=.ansible/known_hosts
+  -o StrictHostKeyChecking=accept-new

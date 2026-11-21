@@ -1,0 +1,33 @@
+---
+- name: Lab builder VM is a usable OpenBSD 8.0 build host
+  hosts: builder
+  gather_facts: false
+  tasks:
+    - name: Read release
+      ansible.builtin.command: uname -r
+      register: release
+      changed_when: false
+
+    - name: Release is 8.0
+      ansible.builtin.assert:
+        that: release.stdout == obsd_version
+        fail_msg: "builder runs {{ release.stdout }}, want {{ obsd_version }}"
+
+    - name: Read disk names
+      ansible.builtin.command: sysctl -n hw.disknames
+      register: disks
+      changed_when: false
+
+    - name: Scratch disk sd1 is attached
+      ansible.builtin.assert:
+        that: "'sd1:' in disks.stdout"
+        fail_msg: "no sd1 in {{ disks.stdout }}"
+
+    - name: Build tools are present
+      ansible.builtin.command: test -x {{ item }}
+      loop:
+        - /usr/local/bin/python3
+        - /usr/sbin/rdsetroot
+        - /usr/bin/signify
+        - /sbin/vnconfig
+      changed_when: false
