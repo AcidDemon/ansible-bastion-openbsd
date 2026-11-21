@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Unlock a bastion: decrypt its keydisk on this machine and pipe it to the
+# outer system's unlock forced command, which writes it to the keydisk
+# partition and reboots into the inner system. The plaintext only exists in
+# the pipe.
+#
+# Usage: bin/unlock [--upgrade] <host>
+# Needs BASTION_KEYDISK_DIR, BASTION_AGE_IDENTITY and BASTION_UNLOCK_KEY.
+set -euo pipefail
+
+die() {
+	echo "bin/unlock: $*" >&2
+	exit 1
+}
+
+mode=
+if [ "${1:-}" = --upgrade ]; then
+	mode=upgrade
+	shift
+fi
+if [ $# -ne 1 ]; then
+	echo "usage: bin/unlock [--upgrade] host" >&2
+	exit 64
+fi
+host=$1
+
+: "${BASTION_KEYDISK_DIR:?not set}" "${BASTION_AGE_IDENTITY:?not set}" "${BASTION_UNLOCK_KEY:?not set}"
+repo=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+keyfile=$BASTION_KEYDISK_DIR/$host-keydisk.age
+
+[ -r "$keyfile" ] || die "no keydisk file $keyfile"
+[ -r "$BASTION_AGE_IDENTITY" ] ||
+	die "age could not decrypt: identity $BASTION_AGE_IDENTITY is not readable"
+
+target=$(cd "$repo" &&
+	ansible "$host-outer" -o -m ansible.builtin.debug \
+		-a '{"msg": "{{ ansible_host }} {{ ansible_port }}"}' 2>/dev/null |
+	sed -n 's/.*"msg": *"\([^ "]*\) \([0-9]*\)".*/\1 \2/p')
+read -r addr port <<<"$target" || true
+[ -n "${addr:-}" ] && [ -n "${port:-}" ] || die "cannot find $host-outer in the inventory"
+
+timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null ||
+	die "$host-outer ($addr:$port) is not answering: already unlocked, or down"
+
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+
+set +e
+age -d -i "$BASTION_AGE_IDENTITY" "$keyfile" |
+	ssh -F /dev/null -o UserKnownHostsFile="$repo/.ansible/known_hosts" \
+		-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes \
+		-p "$port" -i "$BASTION_UNLOCK_KEY" "root@$addr" ${mode:+"$mode"} 2>"$err"
+status=("${PIPESTATUS[@]}")
+set -e
+cat "$err" >&2
+
+# The outer system says so right before it reboots, which drops the session.
+if grep -q 'keydisk accepted' "$err"; then
+	echo "bin/unlock: $host is booting the inner system"
+	exit 0
+fi
+[ "${status[0]}" -eq 0 ] || die "age could not decrypt $keyfile"
+die "the outer system refused the keydisk (ssh exit ${status[1]})"

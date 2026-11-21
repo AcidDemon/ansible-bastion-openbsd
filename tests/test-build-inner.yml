@@ -55,6 +55,9 @@
         - name: Prepare scratch disk with an outer-style a partition
           ansible.builtin.shell: |
             set -e -o pipefail
+            for v in $(bioctl softraid0 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $5 ~ /^sd/ {print $5}'); do
+              bioctl -d "$v"
+            done
             dd if=/dev/zero of=/dev/r{{ disk }}c bs=1m count=4 2>/dev/null
             fdisk -iy {{ disk }} >/dev/null
             printf 'a a\n\n2g\n4.2BSD\nw\nq\n' | disklabel -E {{ disk }} >/dev/null
@@ -144,6 +147,11 @@
               - label_again.stdout == label_good.stdout
             fail_msg: "rc={{ again.rc }} stderr={{ again.stderr }}"
 
+        - name: Hash the first keydisk
+          ansible.builtin.shell: set -o pipefail; dd if=/dev/r{{ disk }}d bs=64k count=16 2>/dev/null | sha256 -q
+          register: keydisk_before
+          changed_when: false
+
         - name: Reprovision, the label is gone but the old chunk metadata is still on disk
           ansible.builtin.shell: |
             set -e -o pipefail
@@ -165,6 +173,16 @@
           ansible.builtin.assert:
             that: rebuilt.rc == 0
             fail_msg: "rc={{ rebuilt.rc }} stderr={{ rebuilt.stderr }}"
+
+        - name: Hash the new keydisk
+          ansible.builtin.shell: set -o pipefail; dd if=/dev/r{{ disk }}d bs=64k count=16 2>/dev/null | sha256 -q
+          register: keydisk_after
+          changed_when: false
+
+        - name: Reprovision made a new volume with a new key
+          ansible.builtin.assert:
+            that: keydisk_after.stdout != keydisk_before.stdout
+            fail_msg: the old volume was assembled again instead of a new one created
 
       always:
         - name: Detach softraid volumes and clear the scratch disk

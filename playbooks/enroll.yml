@@ -1,0 +1,140 @@
+---
+# Copy the keydisk off the outer system encrypted to keydisk_age_recipients,
+# prove the copy decrypts to the same bytes, record its hash for unlock, then
+# zero the keydisk and run the first unlock. The plaintext only crosses a pipe.
+#
+# Needs BASTION_KEYDISK_DIR (outside this repo), BASTION_AGE_IDENTITY and
+# BASTION_UNLOCK_KEY in the environment.
+- name: Enroll the keydisk
+  hosts: outer
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    host: "{{ inventory_hostname | regex_replace('-outer$', '') }}"
+    keydir: "{{ lookup('env', 'BASTION_KEYDISK_DIR') }}"
+    keyfile: "{{ keydir }}/{{ host }}-keydisk.age"
+    identity: "{{ lookup('env', 'BASTION_AGE_IDENTITY') }}"
+    key_path: >-
+      {{ ansible_ssh_private_key_file if ansible_ssh_private_key_file is abs
+         else repo ~ '/' ~ ansible_ssh_private_key_file }}
+    outer_ssh: >-
+      ssh -F /dev/null -o UserKnownHostsFile={{ repo }}/.ansible/known_hosts
+      -o StrictHostKeyChecking=accept-new -o BatchMode=yes -p {{ ansible_port }}
+      {{ ('-i ' ~ key_path) if ansible_ssh_private_key_file is defined else '' }}
+      root@{{ ansible_host }}
+  tasks:
+    - name: Check the environment
+      ansible.builtin.assert:
+        that:
+          - keydir | length > 0
+          - identity | length > 0
+          - not ((keydir | realpath) ~ '/').startswith((repo | realpath) ~ '/')
+        fail_msg: set BASTION_KEYDISK_DIR (outside this repo) and BASTION_AGE_IDENTITY
+
+    - name: Look for an existing keydisk file
+      ansible.builtin.stat:
+        path: "{{ keyfile }}"
+      delegate_to: localhost
+      register: existing
+
+    - name: Refuse to overwrite a keydisk file
+      ansible.builtin.fail:
+        msg: >-
+          keydisk file exists: {{ keyfile }}. It may be the only key to an
+          enrolled inner system; move it away yourself if this host was
+          reinstalled.
+      when: existing.stat.exists
+
+    - name: Hash the keydisk on the outer system
+      ansible.builtin.raw: |
+        b=$(disklabel {{ outer_disk }} | awk '/^bytes\/sector:/ {print $2}')
+        s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
+        [ -n "$b" ] && [ -n "$s" ] || { echo "no keydisk partition"; exit 1; }
+        h=$(dd if=/dev/r{{ outer_disk }}d bs="$b" count="$s" 2>/dev/null | sha256 -q)
+        echo "keydisk $h $((b * s)) $b $s"
+      register: kd_raw
+      changed_when: false
+
+    - name: Parse the keydisk facts
+      vars:
+        f: "{{ (kd_raw.stdout_lines | select('match', '^keydisk ') | first).split() }}"
+      ansible.builtin.set_fact:
+        kd_hash: "{{ f[1] }}"
+        kd_bytes: "{{ f[2] }}"
+        kd_sector: "{{ f[3] }}"
+        kd_sectors: "{{ f[4] }}"
+
+    - name: Enroll
+      block:
+        - name: Encrypt a copy of the keydisk to the recipients
+          ansible.builtin.shell: |
+            set -o pipefail
+            umask 077
+            mkdir -p {{ keydir | quote }}
+            {{ outer_ssh }} 'dd if=/dev/r{{ outer_disk }}d bs={{ kd_sector }} count={{ kd_sectors }} 2>/dev/null' |
+              age {% for r in keydisk_age_recipients %}-r {{ r | quote }} {% endfor %}\
+                -o {{ (keyfile ~ '.new') | quote }}
+          args:
+            executable: "{{ controller_bash }}"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: Decrypt the copy and hash it
+          ansible.builtin.shell: |
+            set -o pipefail
+            age -d -i {{ identity | quote }} {{ (keyfile ~ '.new') | quote }} | sha256sum | cut -d' ' -f1
+          args:
+            executable: "{{ controller_bash }}"
+          delegate_to: localhost
+          register: copy_hash
+          changed_when: false
+
+        - name: The copy decrypts to the keydisk
+          ansible.builtin.assert:
+            that: copy_hash.stdout == kd_hash
+            fail_msg: "the encrypted copy does not decrypt to the keydisk, nothing was zeroed"
+
+        - name: Keep the copy
+          ansible.builtin.command:
+            cmd: mv -n {{ (keyfile ~ '.new') | quote }} {{ keyfile | quote }}
+            creates: "{{ keyfile }}"
+          delegate_to: localhost
+
+      rescue:
+        - name: Drop the unverified copy
+          ansible.builtin.file:
+            path: "{{ keyfile }}.new"
+            state: absent
+          delegate_to: localhost
+
+        - name: Stop, the keydisk is untouched
+          ansible.builtin.fail:
+            msg: "enrollment failed before the keydisk was zeroed: {{ ansible_failed_result.msg | default('') }}"
+
+    - name: Record the keydisk hash for unlock
+      ansible.builtin.raw: |
+        printf '%s %s\n' {{ kd_hash }} {{ kd_bytes }} >/etc/keydisk.sha256
+        chmod 644 /etc/keydisk.sha256
+      changed_when: true
+
+    - name: Zero the keydisk
+      ansible.builtin.raw: |
+        dd if=/dev/zero of=/dev/r{{ outer_disk }}d bs={{ kd_sector }} count={{ kd_sectors }} 2>/dev/null
+        z=$(dd if=/dev/zero bs={{ kd_sector }} count={{ kd_sectors }} 2>/dev/null | sha256 -q)
+        k=$(dd if=/dev/r{{ outer_disk }}d bs={{ kd_sector }} count={{ kd_sectors }} 2>/dev/null | sha256 -q)
+        [ "$k" = "$z" ] || { echo "keydisk did not read back as zeros"; exit 1; }
+      changed_when: true
+
+    - name: First unlock
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock {{ host }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Inner system comes up
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        timeout: 900
+      delegate_to: localhost

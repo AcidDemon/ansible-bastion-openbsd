@@ -1,0 +1,32 @@
+---
+# Build the inner system from the outer one. The outer system has no Python,
+# so build-inner.sh and its inputs travel inside one rendered script.
+- name: Build the inner system
+  hosts: outer
+  gather_facts: false
+  vars:
+    rendered: "{{ playbook_dir }}/../.ansible/build-inner-run-{{ inventory_hostname }}.sh"
+  tasks:
+    - name: Build
+      block:
+        - name: Render the run script
+          ansible.builtin.template:
+            src: build-inner-run.sh.j2
+            dest: "{{ rendered }}"
+            mode: "0600"
+          delegate_to: localhost
+
+        - name: Run build-inner.sh on the outer system
+          ansible.builtin.script: "{{ rendered }}"
+          register: build
+          changed_when: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "{{ build.stdout_lines | last }}"
+      always:
+        - name: Remove the rendered script, it carries the admin password hash
+          ansible.builtin.file:
+            path: "{{ rendered }}"
+            state: absent
+          delegate_to: localhost

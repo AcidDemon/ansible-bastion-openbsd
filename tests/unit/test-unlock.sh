@@ -46,7 +46,7 @@ run() {
 	rc=0
 	env UNLOCK_DEV="$t/kd" UNLOCK_BOOTCONF="$t/boot.conf" \
 		UNLOCK_HASHFILE="$t/hash" UNLOCK_REBOOT="$t/reboot-stub" \
-		"$@" <"$input" >/dev/null 2>&1 || rc=$?
+		"$@" <"$input" >"$t/out" 2>&1 || rc=$?
 }
 
 untouched() {
@@ -59,6 +59,7 @@ check "correct image: rc 0" [ "$rc" -eq 0 ]
 check "correct image: keydisk written" cmp -s "$t/kd" "$t/img"
 check "correct image: boot.conf" cmp -s "$t/boot.conf" "$t/want-normal"
 check "correct image: rebooted" [ -e "$t/rebooted" ]
+check "correct image: says so before rebooting" grep -q 'keydisk accepted' "$t/out"
 
 reset
 run "$t/other" sh "$unlock"

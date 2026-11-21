@@ -1,0 +1,37 @@
+#!/bin/sh
+# Rendered by playbooks/build-inner.yml and run on the outer system: unpacks
+# build-inner.sh, its configuration and helpers into a private directory and
+# runs it. Prints build-inner.sh's report; "refused" marks exit status 3.
+set -eu
+d=$(mktemp -d /tmp/build-inner.XXXXXXXXXX)
+trap 'rm -rf "$d"' EXIT
+
+cat >"$d/inner.conf" <<'CONF'
+INNER_HOSTNAME={{ inner_hostname | quote }}
+ADMIN_USER={{ admin_user | quote }}
+ADMIN_PUBKEY={{ admin_pubkey | quote }}
+ADMIN_PWHASH={{ admin_password_hash | quote }}
+SETS_URL={{ (obsd_mirror ~ '/' ~ obsd_version ~ '/amd64') | quote }}
+INNER_SETS={{ obsd_sets | quote }}
+KEYDISK_SIZE={{ keydisk_size | quote }}
+SIGNIFY_PUB=/etc/signify/openbsd-{{ obsd_short }}-base.pub
+CONF
+printf 'INNER_TEMPLATE=%s\nWIPE_SCRIPT=%s\n' \
+	"$d/disklabel-inner.template" "$d/keydisk-wipe.sh" >>"$d/inner.conf"
+
+cat >"$d/build-inner.sh" <<'SCRIPT'
+{{ lookup('file', playbook_dir ~ '/../files/install/build-inner.sh') }}
+SCRIPT
+
+cat >"$d/keydisk-wipe.sh" <<'WIPE'
+{{ lookup('file', playbook_dir ~ '/../files/inner/keydisk-wipe.sh') }}
+WIPE
+
+cat >"$d/disklabel-inner.template" <<'TEMPLATE'
+{{ lookup('file', playbook_dir ~ '/../files/install/disklabel-inner.template') }}
+TEMPLATE
+
+rc=0
+sh "$d/build-inner.sh" -c "$d/inner.conf" {{ outer_disk }} || rc=$?
+[ "$rc" -eq 3 ] && echo "build-inner: refused, the disk already carries an inner system"
+exit "$rc"

@@ -3,9 +3,12 @@
 #
 # Adds a keydisk partition <disk>d and a CRYPTO chunk <disk>e in the free
 # space behind the outer root, creates the softraid volume, and installs a
-# signify-verified OpenBSD into it with the settings from CONF. The volume is
-# detached at the end. The keydisk stays on <disk>d until enrollment copies
-# and clears it.
+# signify-verified OpenBSD into it with the settings from CONF. The keydisk
+# stays on <disk>d until enrollment copies and clears it.
+#
+# The volume stays attached at the end. bioctl -d writes BIOC_SCNOAUTOASSEMBLE
+# into its metadata (sr_ioctl_deleteraid), after which the kernel never
+# assembles it at boot again and the inner kernel cannot find its root.
 #
 # Sizing, measured on 8.0 (2026-11-21): base80 installs 903 MiB, 875 MiB of
 # it under /usr, man80 31 MiB, the kernels about 70 MB. The template gives
@@ -104,6 +107,11 @@ label=$(disklabel "$disk")
 printf '%s\n' "$label" | grep -q '^ *d: .*RAID' || fail "partition ${disk}d not created"
 printf '%s\n' "$label" | grep -q '^ *e: .*RAID' || fail "partition ${disk}e not created"
 
+# Both partitions were just carved out of free space. Clear old softraid
+# metadata (it sits in the first 40 KiB) so bioctl creates a new volume
+# instead of assembling, or tripping over, an old one.
+dd if=/dev/zero of="/dev/r${disk}d" bs=64k count=16 2>/dev/null
+dd if=/dev/zero of="/dev/r${disk}e" bs=64k count=16 2>/dev/null
 out=$(bioctl -c C -k "${disk}d" -l "${disk}e" softraid0 2>&1) || fail "bioctl: $out"
 vol=$(printf '%s\n' "$out" | sed -n 's/.*attached as \(sd[0-9]*\).*/\1/p')
 [ -n "$vol" ] || fail "no volume name in: $out"
@@ -242,6 +250,5 @@ for m in $mounted; do
 	fi
 done
 mounted=
-bioctl -d "$vol" || fail "bioctl -d $vol failed"
 printf 'KEYDISK=%sd CHUNK=%se VOLUME=%s\n' "$disk" "$disk" "$vol"
 vol=

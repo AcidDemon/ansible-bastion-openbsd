@@ -1,0 +1,205 @@
+---
+# Acceptance test for the boot and unlock flow on the lab target. Expects an
+# enrolled target (build-inner.yml and enroll.yml have run). Leaves the
+# target unlocked.
+- name: Unlock flow on the lab target
+  hosts: lab-outer
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    domain: "{{ hostvars['lab'].lab_domain }}"
+    keydir: "{{ lookup('env', 'HOME') }}/.cache/ansible-bastion-openbsd/lab-keys"
+    unlock_env:
+      BASTION_KEYDISK_DIR: "{{ keydir }}"
+      BASTION_AGE_IDENTITY: "{{ repo }}/.vagrant/lab-age.key"
+      BASTION_UNLOCK_KEY: "{{ repo }}/.vagrant/lab_unlock_ed25519"
+    keydisk_is_zero: |
+      s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
+      [ -n "$s" ] || { echo "no keydisk partition"; exit 1; }
+      z=$(dd if=/dev/zero bs=512 count="$s" 2>/dev/null | sha256 -q)
+      k=$(dd if=/dev/r{{ outer_disk }}d bs=512 count="$s" 2>/dev/null | sha256 -q)
+      [ "$k" = "$z" ] || { echo "keydisk not zero"; exit 1; }
+  tasks:
+    - name: Cold boot
+      ansible.builtin.command: virsh -c qemu:///system reset {{ domain }}
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Outer port comes up
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ outer_ssh_port }}"
+        timeout: 600
+      delegate_to: localhost
+
+    - name: Inner port stays closed
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        state: stopped
+        timeout: 10
+      delegate_to: localhost
+
+    - name: Locked state on the outer system
+      ansible.builtin.raw: |
+        test -z "$(bioctl softraid0 2>/dev/null)" || { echo "volume attached"; exit 1; }
+        test ! -e /etc/boot.conf || { echo "boot.conf present"; exit 1; }
+        {{ keydisk_is_zero }}
+      changed_when: false
+
+    - name: Unlock with an image that is not the keydisk
+      ansible.builtin.shell: |
+        set -o pipefail
+        d=$(mktemp -d)
+        dd if=/dev/urandom bs=1M count=1 2>/dev/null |
+          age -r "$(age-keygen -y {{ repo }}/.vagrant/lab-age.key)" -o "$d/lab-keydisk.age"
+        BASTION_KEYDISK_DIR=$d {{ repo }}/bin/unlock lab
+      args:
+        executable: "{{ controller_bash }}"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      register: wrong_image
+      failed_when: wrong_image.rc == 0 or 'does not match enrollment' not in wrong_image.stderr
+      changed_when: false
+
+    - name: Unlock with an age identity that does not exist
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock lab"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env | combine({'BASTION_AGE_IDENTITY': '/nonexistent'}) }}"
+      delegate_to: localhost
+      register: wrong_identity
+      failed_when: wrong_identity.rc == 0 or 'age could not decrypt' not in wrong_identity.stderr
+      changed_when: false
+
+    - name: Failed unlocks left the outer system as it was
+      ansible.builtin.raw: |
+        test ! -e /etc/boot.conf || { echo "boot.conf present"; exit 1; }
+        {{ keydisk_is_zero }}
+      changed_when: false
+
+    - name: Build the inner system again
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/build-inner.yml -l {{ inventory_hostname }}
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: rebuild
+      failed_when: rebuild.rc == 0 or 'refused' not in rebuild.stdout
+      changed_when: false
+
+    - name: Enroll again
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/enroll.yml -l {{ inventory_hostname }}
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      register: reenroll
+      failed_when: reenroll.rc == 0 or 'keydisk file exists' not in reenroll.stdout
+      changed_when: false
+
+    - name: Unlock
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock lab"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Inner port comes up
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        timeout: 900
+      delegate_to: localhost
+
+    - name: Read both host keys
+      ansible.builtin.shell: |
+        set -o pipefail
+        ssh-keygen -F '[{{ ansible_host }}]:{{ outer_ssh_port }}' -f {{ repo }}/.ansible/known_hosts |
+          awk '!/^#/ {print $3; exit}'
+        ssh-keyscan -t ed25519 -p {{ inner_ssh_port }} {{ ansible_host }} 2>/dev/null | awk '!/^#/ {print $3}'
+      args:
+        executable: "{{ controller_bash }}"
+      delegate_to: localhost
+      register: hostkeys
+      changed_when: false
+
+    - name: Inner and outer host keys differ
+      ansible.builtin.assert:
+        that:
+          - hostkeys.stdout_lines | length == 2
+          - hostkeys.stdout_lines[0] != hostkeys.stdout_lines[1]
+        fail_msg: "{{ hostkeys.stdout_lines }}"
+
+    - name: Inner system wiped the keydisk, reset boot.conf, mounted /outer read-only
+      ansible.builtin.raw: |
+        test ! -e /outer/etc/boot.conf || { echo "outer boot.conf present"; exit 1; }
+        mount | grep -q ' on /outer type ffs (.*read-only' || { echo "/outer not mounted ro"; exit 1; }
+        {{ keydisk_is_zero }}
+      become: true
+      delegate_to: lab
+      changed_when: false
+
+    - name: Read inner boot time
+      ansible.builtin.raw: sysctl -n kern.boottime
+      delegate_to: lab
+      register: boottime
+      changed_when: false
+
+    - name: Unlock an unlocked host
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock lab"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      register: twice
+      failed_when: twice.rc == 0 or 'not answering' not in twice.stderr
+      changed_when: false
+
+    - name: Read inner boot time again
+      ansible.builtin.raw: sysctl -n kern.boottime
+      delegate_to: lab
+      register: boottime_after
+      changed_when: false
+
+    - name: Inner system did not reboot
+      ansible.builtin.assert:
+        that: boottime.stdout == boottime_after.stdout
+
+    - name: Reboot the inner system
+      ansible.builtin.raw: shutdown -r now
+      become: true
+      delegate_to: lab
+      changed_when: true
+      failed_when: false
+
+    - name: Reboot lands in the outer system
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ outer_ssh_port }}"
+        timeout: 600
+      delegate_to: localhost
+
+    - name: Inner port is closed after the reboot
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        state: stopped
+        timeout: 10
+      delegate_to: localhost
+
+    - name: Unlock again to leave the target unlocked
+      ansible.builtin.command:
+        cmd: "{{ repo }}/bin/unlock lab"
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Inner port comes up again
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ inner_ssh_port }}"
+        timeout: 900
+      delegate_to: localhost

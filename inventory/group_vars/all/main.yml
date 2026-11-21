@@ -24,3 +24,11 @@ ansible_ssh_common_args: >-
 # kernels) plus room for the 600 MB of sets build-inner.sh downloads there.
 outer_root_size: 3G
 outer_pf_conn_rate: "10/60"
+
+# The outer system's disk; build-inner adds <disk>d (keydisk) and <disk>e.
+outer_disk: sd0
+# bioctl accepts a 64-sector keydisk; 1M leaves margin for the boot loader.
+keydisk_size: 1M
+
+# Controller-side shell for tasks that need pipefail; NixOS has no /bin/bash.
+controller_bash: "{{ lookup('ansible.builtin.pipe', 'command -v bash') }}"

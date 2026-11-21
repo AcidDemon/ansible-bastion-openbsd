@@ -68,4 +68,7 @@ else
 	printf 'boot sr0a:/bsd\n' >"$bootconf"
 fi
 sync
+# The connection drops with the reboot; this line is how bin/unlock tells
+# success from failure.
+echo "unlock: keydisk accepted, rebooting into the inner system" >&2
 exec "$reboot"

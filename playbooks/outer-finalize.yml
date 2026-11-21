@@ -15,9 +15,16 @@
             timeout: 5
           delegate_to: localhost
       rescue:
+        # On a fresh install the outer sshd answers on 22, the port the inner
+        # system uses later with its own host key. Keep this one connection's
+        # host key out of the main known_hosts so the two never collide.
         - name: Fresh install, use port 22
           ansible.builtin.set_fact:
             ansible_port: 22
+            ansible_ssh_common_args: >-
+              -F /dev/null
+              -o UserKnownHostsFile=.ansible/known_hosts.bootstrap
+              -o StrictHostKeyChecking=accept-new
 
     - name: Render the finalize script
       ansible.builtin.template:

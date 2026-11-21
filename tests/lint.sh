@@ -25,11 +25,16 @@ yamllint . || fail yamllint
 step ansible-lint
 PYTHONWARNINGS=ignore ansible-lint -q || fail ansible-lint
 
-shell_files=$(existing files/*/*.sh bin/* tests/*.sh tests/unit/*.sh scripts/*.sh)
-if [ -n "$shell_files" ]; then
+# Scripts that run on OpenBSD are POSIX sh; bin/ runs on the controller and
+# names its own shell.
+shell_files=$(existing files/*/*.sh tests/*.sh tests/unit/*.sh scripts/*.sh)
+controller_files=$(existing bin/*)
+if [ -n "$shell_files$controller_files" ]; then
 	step shellcheck
 	# shellcheck disable=SC2086
-	shellcheck -s sh $shell_files || fail shellcheck
+	[ -z "$shell_files" ] || shellcheck -s sh $shell_files || fail shellcheck
+	# shellcheck disable=SC2086
+	[ -z "$controller_files" ] || shellcheck $controller_files || fail shellcheck
 fi
 
 playbooks=$(existing playbooks/*.yml tests/*.yml)
