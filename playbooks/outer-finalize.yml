@@ -3,7 +3,7 @@
 # script pushed with ansible.builtin.script. The first run reaches the
 # freshly installed sshd on port 22, later runs the outer port.
 - name: Finalize the outer system
-  hosts: outer
+  hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
   tasks:
     - name: Pick the port sshd listens on

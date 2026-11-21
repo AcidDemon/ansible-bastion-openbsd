@@ -1,0 +1,194 @@
+---
+# Provision a Hetzner Cloud server as an outer/inner bastion:
+#   create the server (or reuse it, after the wipe guard), boot the rescue
+#   system, write the custom miniroot to the disk, let the stock installer
+#   build the outer system, then finalize it, build the inner system, enroll
+#   the keydisk and patch.
+#
+# Run as:
+#   ansible-playbook playbooks/provision.yml -e target_host=darcy
+# with HCLOUD_TOKEN, BASTION_KEYDISK_DIR, BASTION_AGE_IDENTITY and
+# BASTION_UNLOCK_KEY set, the hosts.yml + hcloud.yml inventory, and
+# .packer/<target_host>-miniroot80.img built by build-miniroot.yml.
+- name: Provision the server
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/hetzner.hcloud.all:
+      api_token: "{{ lookup('ansible.builtin.env', 'HCLOUD_TOKEN') }}"
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    outer_host: "{{ target_host }}-outer"
+    v: "{{ hostvars[outer_host] }}"
+    image: "{{ repo }}/.packer/{{ target_host }}-miniroot{{ obsd_short }}.img"
+    wipe_confirm: ""
+    # The rescue system has a new host key on every boot.
+    rescue_ssh: >-
+      ssh -F /dev/null -o UserKnownHostsFile=/dev/null
+      -o StrictHostKeyChecking=no -o BatchMode=yes -o LogLevel=ERROR
+  tasks:
+    - name: Require a target host and its miniroot
+      ansible.builtin.assert:
+        that:
+          - target_host is defined
+          - outer_host in hostvars
+        fail_msg: "pass -e target_host=<host> with <host>-outer in the inventory"
+
+    - name: Look for the miniroot
+      ansible.builtin.stat:
+        path: "{{ image }}"
+      register: image_stat
+
+    - name: Require the miniroot
+      ansible.builtin.assert:
+        that: image_stat.stat.exists
+        fail_msg: "build it first: ansible-playbook playbooks/build-miniroot.yml -e target_host={{ target_host }}"
+
+    - name: Read the reference server
+      hetzner.hcloud.server_info:
+        name: "{{ v.hcloud_reference_server }}"
+      register: reference
+
+    - name: Require the reference server
+      ansible.builtin.assert:
+        that: reference.hcloud_server_info | length == 1
+        fail_msg: "no hcloud server named {{ v.hcloud_reference_server }} to take location and type from"
+
+    - name: Read the target server
+      hetzner.hcloud.server_info:
+        name: "{{ v.hcloud_server }}"
+      register: existing
+
+    - name: Wipe guard
+      ansible.builtin.include_tasks: tasks/wipe-guard.yml
+      vars:
+        server_exists: "{{ existing.hcloud_server_info | length > 0 }}"
+        guard_host: "{{ outer_host }}"
+
+    - name: Upload the admin key for the rescue system
+      hetzner.hcloud.ssh_key:
+        name: "{{ v.hcloud_ssh_key }}"
+        public_key: "{{ v.admin_pubkey.splitlines() | first }}"
+        state: present
+      when: v.hcloud_ssh_key == 'bastion-rescue'
+
+    # An existing server keeps its ID and Primary IPs; the dd below replaces
+    # whatever is on its disk.
+    - name: Create the server
+      hetzner.hcloud.server:
+        name: "{{ v.hcloud_server }}"
+        server_type: "{{ reference.hcloud_server_info[0].server_type }}"
+        location: "{{ reference.hcloud_server_info[0].location }}"
+        image: debian-13
+        ssh_keys:
+          - "{{ v.hcloud_ssh_key }}"
+        labels:
+          role: bastion
+        state: present
+      when: existing.hcloud_server_info | length == 0
+
+    - name: Boot the rescue system
+      hetzner.hcloud.server:
+        name: "{{ v.hcloud_server }}"
+        rescue_mode: linux64
+        ssh_keys:
+          - "{{ v.hcloud_ssh_key }}"
+        state: restarted
+
+    - name: Read the server's addresses
+      hetzner.hcloud.server_info:
+        name: "{{ v.hcloud_server }}"
+      register: server
+
+    - name: Remember the addresses
+      ansible.builtin.set_fact:
+        ipv4: "{{ server.hcloud_server_info[0].ipv4_address }}"
+        ipv6: "{{ server.hcloud_server_info[0].ipv6 | regex_replace('::/64$', '::1/64') }}"
+
+    - name: Rescue system comes up
+      ansible.builtin.wait_for:
+        host: "{{ ipv4 }}"
+        port: 22
+        delay: 15
+        timeout: 600
+
+    - name: List the rescue system's disks
+      ansible.builtin.command: "{{ rescue_ssh }} root@{{ ipv4 }} lsblk -dno NAME,TYPE"
+      register: lsblk
+      changed_when: false
+
+    - name: Check the disk
+      ansible.builtin.include_tasks: tasks/rescue-disk-check.yml
+      vars:
+        lsblk_out: "{{ lsblk.stdout }}"
+
+    - name: Write the miniroot to the disk
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ rescue_ssh }} root@{{ ipv4 }} 'dd of=/dev/sda bs=1M conv=fsync 2>/dev/null' < {{ image | quote }}
+      args:
+        executable: "{{ controller_bash }}"
+      changed_when: true
+
+    - name: Read the written bytes back
+      ansible.builtin.shell: |
+        set -o pipefail
+        n=$(stat -c %s {{ image | quote }})
+        sha256sum {{ image | quote }} | cut -d' ' -f1
+        {{ rescue_ssh }} root@{{ ipv4 }} "head -c $n /dev/sda | sha256sum" | cut -d' ' -f1
+      args:
+        executable: "{{ controller_bash }}"
+      register: written
+      changed_when: false
+
+    - name: The disk holds the miniroot
+      ansible.builtin.assert:
+        that: written.stdout_lines[0] == written.stdout_lines[1]
+        fail_msg: "image and disk differ: {{ written.stdout_lines }}"
+
+    - name: Reboot into the installer
+      ansible.builtin.command: "{{ rescue_ssh }} root@{{ ipv4 }} reboot"
+      changed_when: true
+      failed_when: false
+
+    - name: Forget host keys from earlier installs on this address
+      ansible.builtin.command: ssh-keygen -R {{ item }} -f {{ repo }}/.ansible/known_hosts
+      loop:
+        - "{{ ipv4 }}"
+        - "[{{ ipv4 }}]:{{ outer_ssh_port }}"
+      changed_when: true
+      failed_when: false
+
+    - name: The installed outer system comes up
+      ansible.builtin.wait_for:
+        host: "{{ ipv4 }}"
+        port: 22
+        delay: 60
+        timeout: 2400
+
+    - name: Rescue mode is off again
+      hetzner.hcloud.server_info:
+        name: "{{ v.hcloud_server }}"
+      register: after
+      failed_when: after.hcloud_server_info[0].rescue_enabled | default(false)
+
+    - name: Point both layers at the server
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        ansible_host: "{{ ipv4 }}"
+        outer_ipv6: "{{ ipv6 }}"
+      loop:
+        - "{{ outer_host }}"
+        - "{{ target_host }}"
+
+- name: Finalize the outer system
+  ansible.builtin.import_playbook: outer-finalize.yml
+
+- name: Build the inner system
+  ansible.builtin.import_playbook: build-inner.yml
+
+- name: Enroll the keydisk
+  ansible.builtin.import_playbook: enroll.yml
+
+- name: Patch the inner system
+  ansible.builtin.import_playbook: patch.yml

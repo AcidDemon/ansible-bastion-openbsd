@@ -6,7 +6,7 @@
 # Needs BASTION_KEYDISK_DIR (outside this repo), BASTION_AGE_IDENTITY and
 # BASTION_UNLOCK_KEY in the environment.
 - name: Enroll the keydisk
-  hosts: outer
+  hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
   vars:
     repo: "{{ playbook_dir | dirname }}"

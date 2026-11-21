@@ -1,0 +1,19 @@
+---
+- name: "Guard: {{ case.name }}"
+  block:
+    - name: "Guard: {{ case.name }}"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../playbooks/tasks/wipe-guard.yml"
+      vars:
+        server_exists: "{{ case.exists }}"
+        wipe_confirm: "{{ case.confirm }}"
+        guard_host: darcy-outer
+
+    - name: "Guard passed: {{ case.name }}"
+      ansible.builtin.assert:
+        that: case.pass
+        fail_msg: "guard let {{ case.name }} through"
+  rescue:
+    - name: "Guard stopped: {{ case.name }}"
+      ansible.builtin.assert:
+        that: not case.pass and 'wipe_confirm' in (ansible_failed_result.msg | default(''))
+        fail_msg: "{{ case.name }}: {{ ansible_failed_result.msg | default('') }}"

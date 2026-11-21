@@ -1,0 +1,16 @@
+---
+- name: Provisioning only writes to the rescue system's one and only disk
+  hosts: localhost
+  gather_facts: false
+  vars:
+    cases:
+      - { name: one disk sda, out: "sda disk\nsr0 rom", pass: true }
+      - { name: two disks, out: "sda disk\nsdb disk", pass: false }
+      - { name: no disk, out: "sr0 rom", pass: false }
+      - { name: one disk not sda, out: "vda disk", pass: false }
+  tasks:
+    - name: Check each case
+      ansible.builtin.include_tasks: tasks/disk-case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case

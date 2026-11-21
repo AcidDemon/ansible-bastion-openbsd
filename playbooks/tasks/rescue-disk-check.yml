@@ -1,0 +1,10 @@
+---
+# Input: lsblk_out, the output of `lsblk -dno NAME,TYPE` in the rescue system.
+- name: The rescue system sees exactly one disk, and it is sda
+  vars:
+    disks: >-
+      {{ lsblk_out.splitlines() | select('match', '^\S+\s+disk$')
+         | map('regex_replace', '\s+disk$', '') | list }}
+  ansible.builtin.assert:
+    that: disks == ['sda']
+    fail_msg: "expected exactly one disk, sda; the rescue system sees {{ disks }}"

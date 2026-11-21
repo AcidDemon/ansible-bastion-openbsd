@@ -1,0 +1,17 @@
+---
+- name: "Disk check: {{ case.name }}"
+  block:
+    - name: "Disk check: {{ case.name }}"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../playbooks/tasks/rescue-disk-check.yml"
+      vars:
+        lsblk_out: "{{ case.out }}"
+
+    - name: "Disk check passed: {{ case.name }}"
+      ansible.builtin.assert:
+        that: case.pass
+        fail_msg: "disk check let {{ case.name }} through"
+  rescue:
+    - name: "Disk check stopped: {{ case.name }}"
+      ansible.builtin.assert:
+        that: not case.pass and 'exactly one disk' in (ansible_failed_result.msg | default(''))
+        fail_msg: "{{ case.name }}: {{ ansible_failed_result.msg | default('') }}"

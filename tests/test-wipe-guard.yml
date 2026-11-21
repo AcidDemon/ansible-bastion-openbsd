@@ -1,0 +1,16 @@
+---
+- name: Wipe guard refuses to touch an existing server without confirmation
+  hosts: localhost
+  gather_facts: false
+  vars:
+    cases:
+      - { name: new server, exists: false, confirm: "", pass: true }
+      - { name: existing server, no confirmation, exists: true, confirm: "", pass: false }
+      - { name: existing server, wrong confirmation, exists: true, confirm: other, pass: false }
+      - { name: existing server, confirmed, exists: true, confirm: darcy-outer, pass: true }
+  tasks:
+    - name: Run the guard for each case
+      ansible.builtin.include_tasks: tasks/guard-case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case

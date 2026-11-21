@@ -42,7 +42,7 @@ pfctl -nf /etc/pf.conf
 
 cat >/etc/hostname.vio0 <<'NET'
 inet autoconf
-inet6 {{ outer_ipv6 | ansible.utils.ipaddr('address') }} {{ outer_ipv6 | ansible.utils.ipaddr('prefix') }}
+inet6 {{ outer_ipv6.split('/')[0] }} {{ outer_ipv6.split('/')[1] }}
 !route -qn add -inet6 default fe80::1%$if
 NET
 sh /etc/netstart vio0

@@ -1,0 +1,8 @@
+---
+# Inputs: server_exists (bool), wipe_confirm (string), guard_host (string).
+- name: Refuse to wipe an existing server without confirmation
+  ansible.builtin.assert:
+    that: not (server_exists | bool) or wipe_confirm == guard_host
+    fail_msg: >-
+      {{ guard_host }} already exists and provisioning wipes its disk.
+      Rerun with -e wipe_confirm={{ guard_host }} if that is what you want.
