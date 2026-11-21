@@ -1,0 +1,50 @@
+---
+- name: Outer system is locked down and only takes the unlock key for unlock
+  hosts: outer
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    ssh_opts: >-
+      -F /dev/null -o UserKnownHostsFile={{ repo }}/.ansible/known_hosts
+      -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes
+  tasks:
+    - name: Outer sshd answers on the outer port
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ outer_ssh_port }}"
+        timeout: 10
+      delegate_to: localhost
+
+    - name: Nothing answers on port 22
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 22
+        state: stopped
+        timeout: 5
+      delegate_to: localhost
+
+    - name: No Python, no comp set, pf enabled, no softraid volume attached
+      ansible.builtin.raw: |
+        test ! -e /usr/local/bin/python3 || { echo python3 present; exit 1; }
+        test ! -e /usr/include/stdio.h || { echo comp set present; exit 1; }
+        pfctl -si | grep -q 'Status: Enabled' || { echo pf disabled; exit 1; }
+        test -z "$(bioctl softraid0 2>/dev/null)" || { echo volume attached; exit 1; }
+      changed_when: false
+
+    - name: Unlock key with a command of its own
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -p {{ outer_ssh_port }} -i {{ repo }}/.vagrant/lab_unlock_ed25519
+        root@{{ ansible_host }} id
+      delegate_to: localhost
+      register: bad_mode
+      failed_when: bad_mode.rc != 2
+      changed_when: false
+
+    - name: Unlock key before enrollment
+      ansible.builtin.shell: >-
+        ssh {{ ssh_opts }} -p {{ outer_ssh_port }} -i {{ repo }}/.vagrant/lab_unlock_ed25519
+        root@{{ ansible_host }} </dev/null
+      delegate_to: localhost
+      register: not_enrolled
+      failed_when: not_enrolled.rc != 1 or 'not enrolled' not in not_enrolled.stderr
+      changed_when: false

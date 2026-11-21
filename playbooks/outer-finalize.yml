@@ -1,0 +1,31 @@
+---
+# The outer system has no Python: everything happens in one rendered shell
+# script pushed with ansible.builtin.script. The first run reaches the
+# freshly installed sshd on port 22, later runs the outer port.
+- name: Finalize the outer system
+  hosts: outer
+  gather_facts: false
+  tasks:
+    - name: Pick the port sshd listens on
+      block:
+        - name: Outer port answers
+          ansible.builtin.wait_for:
+            host: "{{ ansible_host }}"
+            port: "{{ outer_ssh_port }}"
+            timeout: 5
+          delegate_to: localhost
+      rescue:
+        - name: Fresh install, use port 22
+          ansible.builtin.set_fact:
+            ansible_port: 22
+
+    - name: Render the finalize script
+      ansible.builtin.template:
+        src: outer-finalize.sh.j2
+        dest: "{{ playbook_dir }}/../.ansible/outer-finalize-{{ inventory_hostname }}.sh"
+        mode: "0600"
+      delegate_to: localhost
+
+    - name: Run the finalize script
+      ansible.builtin.script: "{{ playbook_dir }}/../.ansible/outer-finalize-{{ inventory_hostname }}.sh"
+      changed_when: true

@@ -17,4 +17,23 @@ Vagrant.configure("2") do |config|
       lv.storage :file, size: "20G", bus: "virtio"
     end
   end
+
+  # Boots the custom miniroot, which installs the outer system unattended and
+  # reboots into it. Vagrant gets in as root with the lab admin key once the
+  # installed sshd is up.
+  config.vm.define "target", autostart: false do |t|
+    t.vm.box = "bastion-target"
+    t.vm.boot_timeout = 3600
+    t.vm.network "private_network", ip: "192.168.57.20", auto_config: false
+    t.ssh.username = "root"
+    t.ssh.private_key_path = ".vagrant/lab_ed25519"
+    t.ssh.insert_key = false
+    t.vm.provider "libvirt" do |lv|
+      lv.cpus = 2
+      lv.memory = 2048
+      # Hetzner Cloud disks are virtio-scsi, which OpenBSD attaches as sd0.
+      lv.disk_bus = "scsi"
+      lv.disk_controller_model = "virtio-scsi"
+    end
+  end
 end

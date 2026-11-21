@@ -1,0 +1,54 @@
+#!/bin/sh
+# Rendered by playbooks/outer-finalize.yml and run on the outer system.
+set -eu
+umask 022
+
+cat >/etc/ssh/sshd_config <<'SSHD'
+Port {{ outer_ssh_port }}
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowUsers root
+AuthorizedKeysFile .ssh/authorized_keys
+Subsystem sftp /usr/libexec/sftp-server
+SSHD
+
+install -d -m 700 /root/.ssh
+cat >/root/.ssh/authorized_keys <<'KEYS'
+{{ admin_pubkey }}
+command="/usr/local/sbin/unlock",restrict {{ unlock_pubkey }}
+KEYS
+chmod 600 /root/.ssh/authorized_keys
+
+install -d /usr/local/sbin
+cat >/usr/local/sbin/unlock <<'UNLOCK'
+{{ lookup('file', playbook_dir ~ '/../files/outer/unlock.sh') }}
+UNLOCK
+chmod 500 /usr/local/sbin/unlock
+
+cat >/etc/pf.conf <<'PF'
+set skip on lo
+block return
+pass out
+table <bruteforce> persist
+block in quick from <bruteforce>
+pass in proto tcp to port {{ outer_ssh_port }} keep state \
+	(max-src-conn-rate {{ outer_pf_conn_rate }}, overload <bruteforce> flush global)
+pass in inet proto icmp icmp-type echoreq
+pass in inet6 proto icmp6
+PF
+pfctl -nf /etc/pf.conf
+{% if outer_ipv6 is defined %}
+
+cat >/etc/hostname.vio0 <<'NET'
+inet autoconf
+inet6 {{ outer_ipv6 | ansible.utils.ipaddr('address') }} {{ outer_ipv6 | ansible.utils.ipaddr('prefix') }}
+!route -qn add -inet6 default fe80::1%$if
+NET
+sh /etc/netstart vio0
+{% endif %}
+
+sshd -t
+pfctl -f /etc/pf.conf
+pfctl -e 2>/dev/null || true
+rcctl restart sshd
