@@ -1,0 +1,14 @@
+---
+obsd_version: "8.0"
+obsd_short: "80"
+obsd_sets: "bsd bsd.mp bsd.rd base80.tgz man80.tgz"
+obsd_mirror: "https://cdn.openbsd.org/pub/OpenBSD"
+
+outer_ssh_port: 2222
+inner_ssh_port: 22
+
+# YubiKey and offline backup identity, the same pair NixOS darcy encrypts
+# session recordings to.
+keydisk_age_recipients:
+  - age1yubikey1qtkly5zgk75f7fnwkvru2pcaxps2s6z9pxj4r2lygsr3cnm0wfazzr3rvvu
+  - age15njtfdg4mmgpz6gmwr8wxeecmu9unujpnz94exq55amw9rfzjqkqywjz2m
