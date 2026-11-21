@@ -1,0 +1,28 @@
+System hostname = {{ v.inner_hostname }}
+{% for i in v.install_interfaces %}
+Network interface to configure = {{ i.name }}
+IPv4 address for {{ i.name }} = {{ i.ipv4 }}
+{% if i.ipv4 != 'autoconf' %}
+Netmask for {{ i.name }} = {{ i.netmask | default('255.255.255.0') }}
+{% endif %}
+IPv6 address for {{ i.name }} = none
+{% endfor %}
+Network interface to configure = done
+Password for root account = *************
+Public ssh key for root account = {{ v.admin_pubkey }}
+Start sshd(8) by default = yes
+Do you expect to run the X Window System = no
+Setup a user = no
+Allow root ssh login = prohibit-password
+What timezone are you in = UTC
+Which disk is the root disk = sd0
+Encrypt the root disk = no
+Use (W)hole disk = W
+URL to autopartitioning template for disklabel = file:///disklabel-outer.template
+Location of sets = http
+HTTP proxy URL = none
+HTTP Server = {{ obsd_mirror | urlsplit('hostname') }}
+Server directory = {{ (obsd_mirror | urlsplit('path')).lstrip('/') }}/{{ obsd_version }}/amd64
+Set name(s) = -* +bsd* +base* +man*
+Set name(s) = done
+Exit to (S)hell, (H)alt or (R)eboot = R

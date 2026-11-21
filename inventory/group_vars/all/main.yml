@@ -19,3 +19,7 @@ ansible_ssh_common_args: >-
   -F /dev/null
   -o UserKnownHostsFile=.ansible/known_hosts
   -o StrictHostKeyChecking=accept-new
+
+# Outer root: twice the measured 8.0 install (about 1 GB with man pages and
+# kernels) plus room for the 600 MB of sets build-inner.sh downloads there.
+outer_root_size: 3G

@@ -1,0 +1,92 @@
+---
+# Build .packer/<target_host>-miniroot80.img: the stock miniroot with an
+# autoinstall response file and the outer disklabel template in its ramdisk.
+# Run with -e target_host=<host>, where <host>-outer carries the install vars.
+- name: Build a per-host miniroot with an embedded autoinstall response file
+  hosts: builder
+  gather_facts: false
+  become: true
+  vars:
+    v: "{{ hostvars[target_host ~ '-outer'] }}"
+    image: "miniroot{{ obsd_short }}.img"
+    sets_url: "{{ obsd_mirror }}/{{ obsd_version }}/amd64"
+  tasks:
+    - name: Require a target host
+      ansible.builtin.assert:
+        that: target_host is defined and (target_host ~ '-outer') in hostvars
+        fail_msg: "pass -e target_host=<host> with <host>-outer in the inventory"
+
+    - name: Make a private work directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: miniroot.
+      register: work
+
+    - name: Build the image
+      block:
+        - name: Download the stock miniroot and its signature
+          ansible.builtin.get_url:
+            url: "{{ sets_url }}/{{ item }}"
+            dest: "{{ work.path }}/{{ item }}"
+            mode: "0600"
+          loop:
+            - "{{ image }}"
+            - SHA256.sig
+
+        - name: Verify the miniroot signature
+          ansible.builtin.command:
+            cmd: signify -C -p /etc/signify/openbsd-{{ obsd_short }}-base.pub -x SHA256.sig {{ image }}
+            chdir: "{{ work.path }}"
+          changed_when: false
+
+        - name: Render the response file and the outer template
+          ansible.builtin.template:
+            src: "{{ item.src }}"
+            dest: "{{ work.path }}/{{ item.dest }}"
+            mode: "0644"
+          loop:
+            - { src: auto_install.conf.j2, dest: auto_install.conf }
+            - { src: disklabel-outer.j2, dest: disklabel-outer.template }
+
+        - name: Embed both files in the ramdisk
+          ansible.builtin.shell:
+            chdir: "{{ work.path }}"
+            cmd: |
+              set -e
+              img=; rd=
+              cleanup() {
+                umount rd 2>/dev/null || true
+                [ -n "$rd" ] && vnconfig -u "$rd"
+                umount mr 2>/dev/null || true
+                [ -n "$img" ] && vnconfig -u "$img"
+              }
+              trap cleanup EXIT
+              mkdir mr rd
+              img=$(vnconfig {{ image }})
+              mount "/dev/${img}a" mr
+              # The ramdisk kernel ships gzip -9 compressed.
+              gzip -dc mr/bsd >bsd.elf
+              rdsetroot -x bsd.elf ramdisk.fs
+              rd=$(vnconfig ramdisk.fs)
+              mount "/dev/${rd}a" rd
+              install -m 0644 auto_install.conf disklabel-outer.template rd/
+              umount rd
+              vnconfig -u "$rd"; rd=
+              rdsetroot bsd.elf ramdisk.fs
+              gzip -9cn bsd.elf >mr/bsd
+              umount mr
+              vnconfig -u "$img"; img=
+          changed_when: true
+
+        - name: Fetch the image to the controller
+          ansible.builtin.fetch:
+            src: "{{ work.path }}/{{ image }}"
+            dest: "../.packer/{{ target_host }}-{{ image }}"
+            flat: true
+
+      always:
+        - name: Remove the work directory
+          ansible.builtin.file:
+            path: "{{ work.path }}"
+            state: absent

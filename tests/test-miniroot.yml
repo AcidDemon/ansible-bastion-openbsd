@@ -1,0 +1,53 @@
+---
+- name: Built miniroot carries a response file the installer can answer from
+  hosts: builder
+  gather_facts: false
+  become: true
+  vars:
+    image: "../.packer/{{ target_host }}-miniroot{{ obsd_short }}.img"
+  tasks:
+    - name: Copy the built image to the builder
+      ansible.builtin.copy:
+        src: "{{ image }}"
+        dest: /var/tmp/test-miniroot.img
+        mode: "0600"
+
+    - name: Open the image and its ramdisk, check the embedded files
+      ansible.builtin.shell: |
+        set -e -o pipefail
+        t=$(mktemp -d)
+        img=; rd=
+        cleanup() {
+          umount "$t/rd" 2>/dev/null || true
+          [ -n "$rd" ] && vnconfig -u "$rd"
+          umount "$t/img" 2>/dev/null || true
+          [ -n "$img" ] && vnconfig -u "$img"
+          rm -rf "$t" /var/tmp/test-miniroot.img
+        }
+        trap cleanup EXIT
+        mkdir "$t/img" "$t/rd"
+        img=$(vnconfig /var/tmp/test-miniroot.img)
+        mount -r "/dev/${img}a" "$t/img"
+        gzip -dc "$t/img/bsd" >"$t/bsd.elf"
+        rdsetroot -x "$t/bsd.elf" "$t/ramdisk.fs"
+        rd=$(vnconfig "$t/ramdisk.fs")
+        mount -r "/dev/${rd}a" "$t/rd"
+        r=$t/rd
+        test -s "$r/auto_install.conf" || { echo "missing auto_install.conf"; exit 1; }
+        test -s "$r/disklabel-outer.template" || { echo "missing template"; exit 1; }
+        grep -qx 'System hostname = {{ hostvars[target_host ~ "-outer"].inner_hostname }}' "$r/auto_install.conf" ||
+          { echo "hostname line missing"; exit 1; }
+        # Each key must be a question the installer asks; per-interface
+        # questions carry the interface name, which the source spells $_if.
+        bad=0
+        while IFS= read -r line; do
+          key=${line%% = *}
+          key=$(printf '%s' "$key" | sed -E 's/ (vio|em|re)[0-9]+$//')
+          if ! grep -qF -- "$key" "$r/install.sub" "$r/install.md"; then
+            echo "not an installer question: $key"
+            bad=1
+          fi
+        done < "$r/auto_install.conf"
+        exit "$bad"
+      register: check
+      changed_when: false
