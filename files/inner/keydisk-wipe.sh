@@ -16,24 +16,40 @@ warn() {
 	echo "keydisk-wipe: $*" >&2
 }
 
+# build-inner leaves the chunk disk's nodes out of the inner /dev (they keep
+# the volume's filesystem busy at build time), so make them here.
+if [ ! -e "$dev" ]; then
+	unit=${dev##*/}
+	unit=${unit#r}
+	unit=${unit%?}
+	(cd "${dev%/*}" && sh /dev/MAKEDEV "$unit") >/dev/null 2>&1 || true
+fi
+
+# /outer is noauto in the inner fstab: its nodes do not exist before this.
+if mount | grep -q " on $outer type "; then
+	mounted=yes
+	mount -u -w "$outer" 2>/dev/null || mounted=
+else
+	fsck -p "$outer" >/dev/null 2>&1 || true
+	mounted=yes
+	mount -w "$outer" 2>/dev/null || mounted=
+fi
+if [ -z "$mounted" ]; then
+	warn "cannot mount $outer read-write to reset boot.conf, keydisk left in place"
+	exit 1
+fi
+
 bytes=
 read -r _ bytes _ <"$outer/etc/keydisk.sha256" 2>/dev/null
 case $bytes in
-'' | *[!0-9]*)
-	warn "no keydisk size in $outer/etc/keydisk.sha256, keydisk left in place"
-	exit 1
-	;;
+'' | *[!0-9]*) bytes=0 ;;
 esac
 if [ "$bytes" -eq 0 ] || [ $((bytes % 512)) -ne 0 ]; then
-	warn "bad keydisk size $bytes in $outer/etc/keydisk.sha256, keydisk left in place"
+	mount -u -r "$outer" 2>/dev/null
+	warn "no valid keydisk size in $outer/etc/keydisk.sha256, keydisk left in place"
 	exit 1
 fi
 blocks=$((bytes / 512))
-
-if ! mount -u -w "$outer" 2>/dev/null; then
-	warn "cannot remount $outer read-write to reset boot.conf, keydisk left in place"
-	exit 1
-fi
 if ! rm -f "$outer/etc/boot.conf"; then
 	mount -u -r "$outer" 2>/dev/null
 	warn "cannot remove $outer/etc/boot.conf, keydisk left in place"

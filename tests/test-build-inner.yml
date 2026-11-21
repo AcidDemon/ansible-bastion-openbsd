@@ -1,0 +1,178 @@
+---
+- name: Inner build script makes a keydisk-backed inner system on the scratch disk
+  hosts: builder
+  gather_facts: false
+  become: true
+  vars:
+    disk: sd1
+    sets_url: "{{ obsd_mirror }}/{{ obsd_version }}/amd64"
+  tasks:
+    - name: Copy script, hook, template and inspector
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /tmp/
+        mode: "0500"
+      loop:
+        - ../files/install/build-inner.sh
+        - ../files/install/disklabel-inner.template
+        - ../files/inner/keydisk-wipe.sh
+        - unit/inspect-inner.sh
+
+    - name: Make a test admin key
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C test -f /tmp/testkey
+      args:
+        creates: /tmp/testkey.pub
+
+    - name: Read test admin key, password hash and the builder's host key
+      ansible.builtin.shell: |
+        cat /tmp/testkey.pub
+        encrypt labpassword
+        cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub
+      register: facts
+      changed_when: false
+
+    - name: Write configurations
+      ansible.builtin.copy:
+        dest: "/tmp/inner-{{ item.name }}.conf"
+        mode: "0600"
+        content: |
+          INNER_HOSTNAME=innertest
+          ADMIN_USER=labadmin
+          ADMIN_PUBKEY={{ facts.stdout_lines[0] | quote }}
+          ADMIN_PWHASH={{ facts.stdout_lines[1] | quote }}
+          SETS_URL={{ item.url | quote }}
+          INNER_SETS={{ obsd_sets | quote }}
+          KEYDISK_SIZE=1M
+          INNER_TEMPLATE=/tmp/disklabel-inner.template
+          WIPE_SCRIPT=/tmp/keydisk-wipe.sh
+          SIGNIFY_PUB=/etc/signify/openbsd-{{ obsd_short }}-base.pub
+      loop:
+        - { name: good, url: "{{ sets_url }}" }
+        - { name: badurl, url: "{{ sets_url }}/nonexistent" }
+
+    - name: Build and inspect
+      block:
+        - name: Prepare scratch disk with an outer-style a partition
+          ansible.builtin.shell: |
+            set -e -o pipefail
+            dd if=/dev/zero of=/dev/r{{ disk }}c bs=1m count=4 2>/dev/null
+            fdisk -iy {{ disk }} >/dev/null
+            printf 'a a\n\n2g\n4.2BSD\nw\nq\n' | disklabel -E {{ disk }} >/dev/null
+          changed_when: true
+
+        - name: Label before
+          ansible.builtin.command: disklabel {{ disk }}
+          register: label_before
+          changed_when: false
+
+        - name: Bad sets URL
+          ansible.builtin.command: sh /tmp/build-inner.sh -c /tmp/inner-badurl.conf {{ disk }}
+          register: bad
+          failed_when: false
+          changed_when: false
+
+        - name: Label after bad URL
+          ansible.builtin.command: disklabel {{ disk }}
+          register: label_bad
+          changed_when: false
+
+        - name: Bad sets URL exits 4 and leaves the disk alone
+          ansible.builtin.assert:
+            that:
+              - bad.rc == 4
+              - label_bad.stdout == label_before.stdout
+            fail_msg: "rc={{ bad.rc }} stderr={{ bad.stderr }}"
+
+        - name: Good build
+          ansible.builtin.command: sh /tmp/build-inner.sh -c /tmp/inner-good.conf {{ disk }}
+          register: good
+          failed_when: false
+          changed_when: true
+
+        - name: Good build succeeds and reports its devices
+          ansible.builtin.assert:
+            that:
+              - good.rc == 0
+              - good.stdout_lines[-1] is match('KEYDISK=' ~ disk ~ 'd CHUNK=' ~ disk ~ 'e VOLUME=sd[0-9]+$')
+            fail_msg: "rc={{ good.rc }} stdout={{ good.stdout_lines[-3:] }} stderr={{ good.stderr }}"
+
+        - name: Inspect the inner system
+          ansible.builtin.command: sh /tmp/inspect-inner.sh {{ disk }} {{ facts.stdout_lines[2] }}
+          register: inspect
+          changed_when: false
+
+        - name: Inner system has what the spec requires
+          vars:
+            f: "{{ dict(inspect.stdout_lines | map('split', '=', 1)) }}"
+          ansible.builtin.assert:
+            that:
+              - f.attach == 'ok'
+              - f.bsd == 'yes'
+              - f.hostname == 'innertest'
+              - f.outer_ro == 'yes'
+              - f.outer_noauto == 'yes'
+              - f.devpaths == '0'
+              - f.wipe_hook == '1'
+              - f.wipe_script == 'yes'
+              - f.hostkey_differs == 'yes'
+              - f.stdio_h == 'absent'
+              - f.clang == 'present'
+              - f.root_pw == 'set'
+              - f.kernel_sha == 'yes'
+            fail_msg: "{{ inspect.stdout_lines }}"
+
+        - name: Label after good build
+          ansible.builtin.command: disklabel {{ disk }}
+          register: label_good
+          changed_when: false
+
+        - name: Second run on the same disk
+          ansible.builtin.command: sh /tmp/build-inner.sh -c /tmp/inner-good.conf {{ disk }}
+          register: again
+          failed_when: false
+          changed_when: false
+
+        - name: Label after second run
+          ansible.builtin.command: disklabel {{ disk }}
+          register: label_again
+          changed_when: false
+
+        - name: Second run is refused and changes nothing
+          ansible.builtin.assert:
+            that:
+              - again.rc == 3
+              - label_again.stdout == label_good.stdout
+            fail_msg: "rc={{ again.rc }} stderr={{ again.stderr }}"
+
+        - name: Reprovision, the label is gone but the old chunk metadata is still on disk
+          ansible.builtin.shell: |
+            set -e -o pipefail
+            for v in $(bioctl softraid0 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $5 ~ /^sd/ {print $5}'); do
+              bioctl -d "$v"
+            done
+            dd if=/dev/zero of=/dev/r{{ disk }}c bs=1m count=4 2>/dev/null
+            fdisk -iy {{ disk }} >/dev/null
+            printf 'a a\n\n2g\n4.2BSD\nw\nq\n' | disklabel -E {{ disk }} >/dev/null
+          changed_when: true
+
+        - name: Build after reprovision
+          ansible.builtin.command: sh /tmp/build-inner.sh -c /tmp/inner-good.conf {{ disk }}
+          register: rebuilt
+          failed_when: false
+          changed_when: true
+
+        - name: Build after reprovision succeeds
+          ansible.builtin.assert:
+            that: rebuilt.rc == 0
+            fail_msg: "rc={{ rebuilt.rc }} stderr={{ rebuilt.stderr }}"
+
+      always:
+        - name: Detach softraid volumes and clear the scratch disk
+          ansible.builtin.shell: |
+            set -o pipefail
+            for v in $(bioctl softraid0 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $5 ~ /^sd/ {print $5}'); do
+              bioctl -d "$v"
+            done
+            dd if=/dev/zero of=/dev/r{{ disk }}c bs=1m count=4 2>/dev/null
+            rm -rf /var/tmp/sets /tmp/testkey /tmp/testkey.pub
+          changed_when: true

@@ -12,6 +12,7 @@ passed=0
 failed=0
 
 cleanup() {
+	[ -f "$t/fstab.orig" ] && cp -p "$t/fstab.orig" /etc/fstab
 	umount "$t/outer" 2>/dev/null || true
 	[ -n "$vnd" ] && vnconfig -u "$vnd" 2>/dev/null
 	rm -rf "$t"
@@ -42,7 +43,7 @@ mkdir "$t/outer/etc"
 printf '%s %s\n' "$(sha256 -q "$t/kd.orig")" "$n" >"$t/outer/etc/keydisk.sha256"
 
 # A directory with the same files that is not a mount point.
-mkdir -p "$t/notmnt/etc"
+mkdir -p "$t/notmnt/etc" "$t/devdir"
 cp "$t/outer/etc/keydisk.sha256" "$t/notmnt/etc/"
 
 prepare() {
@@ -81,10 +82,28 @@ check "remount fails: boot.conf kept" [ -e "$t/notmnt/etc/boot.conf" ]
 check "remount fails: logged" logged
 
 prepare
+rc=0
+env WIPE_DEV="$t/devdir/rsd9d" WIPE_OUTER="$t/outer" sh "$wipe" >/dev/null 2>&1 || rc=$?
+check "missing node: created as a character device" [ -c "$t/devdir/rsd9d" ]
+check "missing node: boot.conf reset before zeroing" [ ! -e "$t/outer/etc/boot.conf" ]
+
+prepare
 run "$t/outer"
 run "$t/outer"
 check "already wiped: rc 0" [ "$rc" -eq 0 ]
 check "already wiped: keydisk zeroed" cmp -s "$t/kd" "$t/zero"
+
+# The real boot path: /outer is noauto in fstab and not mounted yet.
+prepare
+cp -p /etc/fstab "$t/fstab.orig"
+printf '/dev/%sc %s ffs ro,noauto 0 0\n' "$vnd" "$t/outer" >>/etc/fstab
+umount "$t/outer"
+run "$t/outer"
+check "unmounted outer: rc 0" [ "$rc" -eq 0 ]
+check "unmounted outer: keydisk zeroed" cmp -s "$t/kd" "$t/zero"
+check "unmounted outer: left mounted read-only" outer_ro
+check "unmounted outer: boot.conf removed" [ ! -e "$t/outer/etc/boot.conf" ]
+cp -p "$t/fstab.orig" /etc/fstab
 
 printf 'keydisk-wipe: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]
