@@ -1,0 +1,119 @@
+---
+# build_tang, then the tang role on the unlocked lab target with keys made
+# here: the packages are installed, tangd runs as _tang on keys only it can
+# read, its advertisement is signed by the given key, a key exchange matches
+# jose's own result, port 7654 stays closed outside the tailnet, and a second
+# run changes nothing. Needs the builder and an unlocked target; keys come
+# from `nix shell nixpkgs#jose`, as for a real host.
+- name: Tang keys
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Work directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: tang_dir
+
+    - name: Signing and exchange key
+      ansible.builtin.command: nix shell nixpkgs#jose -c jose jwk gen -i '{"alg":"{{ item }}"}' -o-
+      loop: [ES512, ECMR]
+      register: keys
+      changed_when: true
+      no_log: true
+
+    - name: Variables for inner.yml
+      ansible.builtin.copy:
+        dest: "{{ tang_dir.path }}/vars.json"
+        mode: "0600"
+        content: "{{ tang_vars | to_json }}"
+      vars:
+        tang_vars:
+          inner_pf_tailnet_tcp: [7654]
+          tang_sig_jwk: "{{ keys.results[0].stdout }}"
+          tang_exc_jwk: "{{ keys.results[1].stdout }}"
+      no_log: true
+
+- name: Tang on the lab target
+  hosts: lab
+  gather_facts: false
+  roles:
+    - settings
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    inner_run: >-
+      ansible-playbook playbooks/inner.yml -l {{ inventory_hostname }}
+      -e @{{ hostvars.localhost.tang_dir.path }}/vars.json
+  tasks:
+    - name: Build the packages
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/build_tang.yml
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Run inner.yml with the keys
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Installed, running as _tang, keys only _tang can read
+      ansible.builtin.raw: |
+        pkg_info -e 'jose-{{ jose_version }}' >/dev/null && pkg_info -e 'tang-{{ tang_version }}' >/dev/null ||
+          { echo "packages missing"; exit 1; }
+        rcctl check tangd >/dev/null || { echo "tangd not running"; exit 1; }
+        [ "$(ps -o user= -p "$(pgrep -x tangd)")" = _tang ] || { echo "tangd not _tang"; exit 1; }
+        [ "$(stat -f '%Su %Lp' /var/db/tang)" = "_tang 700" ] || { echo "key dir open"; exit 1; }
+        for f in /var/db/tang/*.jwk; do
+          [ "$(stat -f '%Su %Lp' "$f")" = "_tang 400" ] || { echo "$f: $(stat -f '%Su %Lp' "$f")"; exit 1; }
+        done
+      become: true
+      changed_when: false
+
+    - name: Signed advertisement and a key exchange that matches jose
+      ansible.builtin.raw: |
+        set -e
+        t=$(mktemp -d)
+        trap 'rm -rf "$t"' EXIT
+        db=/var/db/tang
+        # Python as client, like curl in Clevis: ftp(1) waits for tangd to close
+        # the kept-alive connection.
+        python3 -c 'import sys, urllib.request as u
+        open(sys.argv[2], "wb").write(u.urlopen(sys.argv[1]).read())' http://127.0.0.1:7654/adv "$t/adv"
+        jose jws ver -i "$t/adv" -k "$db/sig.jwk" || { echo "advertisement not signed by sig.jwk"; exit 1; }
+        kid=$(jose jwk thp -i "$db/exc.jwk")
+        jose jwk gen -i "$(jose fmt -j "$db/exc.jwk" -Od x -d y -d d -o-)" -o "$t/client.jwk"
+        jose jwk pub -i "$t/client.jwk" -o "$t/client.pub.jwk"
+        want=$(jose jwk exc -i '{"alg":"ECMR","key_ops":["deriveKey"]}' -l "$t/client.jwk" -r "$db/exc.jwk")
+        got=$(python3 -c 'import sys, urllib.request as u
+        r = u.Request(sys.argv[1], data=open(sys.argv[2], "rb").read(), method="POST",
+                      headers={"Content-Type": "application/jwk+json"})
+        print(u.urlopen(r).read().decode())' "http://127.0.0.1:7654/rec/$kid" "$t/client.pub.jwk")
+        [ "$want" = "$got" ] || { echo "key exchange differs"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: Port 7654 is closed outside the tailnet
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 7654
+        timeout: 5
+      delegate_to: localhost
+      register: closed
+      failed_when: closed.state is defined
+
+    - name: A second run changes nothing
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: again
+      changed_when: false
+      failed_when: again.rc != 0 or not (again.stdout is search('lab\\s*:.*changed=0'))
+
+    - name: Drop the keys
+      ansible.builtin.file:
+        path: "{{ hostvars.localhost.tang_dir.path }}"
+        state: absent
+      delegate_to: localhost

@@ -1,0 +1,13 @@
+#!/bin/ksh
+
+daemon="/usr/local/libexec/tangd"
+daemon_flags="-l -p 7654 /var/db/tang"
+daemon_user="_tang"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1

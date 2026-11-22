@@ -1,0 +1,5 @@
+---
+- name: Restart tangd
+  ansible.builtin.service:
+    name: tangd
+    state: restarted

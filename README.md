@@ -91,6 +91,7 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
 | `tests/test-inner.yml` | unlocked target | inner pf lets SSH in and only the allowlist out, DNS stays fixed, a ruleset that locks SSH out is rolled back, a saved Tailscale state is written once |
 | `tests/test-step-ca.yml` | unlocked target | step-ca with a throwaway CA: runs, secrets `_step-ca`-only, `/health` over pf's public port, `/ssh/roots` serves the SSH key, a second run changes nothing |
+| `tests/test-tang.yml` | builder, unlocked target | `build_tang` packages install, `tangd` runs as `_tang` on 0400 keys, the advertisement is signed by the given key, a key exchange matches `jose`, 7654 is closed outside the tailnet, a second run changes nothing |
 | `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards, enrollment preflight |
 | `sh tests/test-age-tty.sh` | controller | a passphrase identity fails with plain age under Ansible and decrypts through `bin/age-tty` |
 | `sh tests/test-unlock-lookup.sh` | controller | `bin/unlock` finds the outer host without running a secrets vars plugin, says why when it cannot, takes it from `BASTION_OUTER_TARGET` under a playbook, and starts ssh only after age is done |
@@ -224,6 +225,29 @@ certificates, used tokens) starts empty. Open `step_ca_port` (8443) in
 `inner_pf_public_tcp` or `inner_pf_tailnet_tcp`. The run ends by fetching `/health` at
 the first DNS name, the way clients reach it.
 
+## Tang
+
+OpenBSD has no packages for Tang or its library jose, so `build_tang` builds them on the
+builder, like `build_miniroot`:
+
+    ansible-playbook acidnetworks.bastion_openbsd.build_tang
+
+It downloads the releases pinned in `roles/settings/defaults/main.yml` (`jose_version`,
+`tang_version` and their sha256), builds them against base LibreSSL (tang needs
+`-D_BSD_SOURCE`, nothing else), and checks the result: the built `tangd` has to serve a
+signed advertisement and answer a key exchange exactly as `jose` computes it. Then
+`pkg_create` makes `jose-<v>.tgz` and `tang-<v>.tgz` in the deploy directory's `.build/`.
+tang's package depends on jose, jansson and llhttp, creates `_tang` (uid `tang_uid`) and
+carries `/etc/rc.d/tangd`, which runs `tangd -l -p 7654 /var/db/tang`.
+
+With `tang_sig_jwk` in the inventory, `inner` installs both packages (`pkg_add -D
+unsigned`), writes `tang_sig_jwk` and `tang_exc_jwk` to `/var/db/tang` (mode 0400,
+`_tang`), and runs `tangd` on `tang_port`. Generate the keys once with `jose jwk gen -i
+'{"alg":"ES512"}'` and `'{"alg":"ECMR"}'` and keep them in the inventory: a rebuilt host is
+then the same Tang server, and Clevis bindings against it survive. Open the port in
+`inner_pf_tailnet_tcp`; with `tang_check_address` (the tailnet address) the run fetches
+the advertisement from the controller too.
+
 ## Rules that keep it bootable
 
 Never run `bioctl -d` on the inner volume. It writes `BIOC_SCNOAUTOASSEMBLE` into the
@@ -275,11 +299,12 @@ the keydisk and reboot:
     files/inner/keydisk-wipe.sh inner boot hook
     files/install/              build-inner.sh and the inner disklabel template
     playbooks/                  build_miniroot, provision, outer_finalize, build_inner,
-                                enroll, patch, upgrade_inner, inner
+                                enroll, patch, upgrade_inner, inner, build_tang
     roles/settings/             defaults every playbook loads
     roles/inner_pf/             inner pf ruleset, fixed DNS, rollback guard
     roles/tailscale/            Tailscale with an optional saved state
     roles/step_ca/              step-ca with an SSH CA and an OIDC provisioner
+    roles/tang/                 Tang from build_tang's packages, keys from the inventory
     galaxy.yml, meta/           collection metadata
     inventory/lab.yml           the lab's inventory
     packer/, Vagrantfile        lab

@@ -1,0 +1,149 @@
+---
+# Build <deployment>/.build/jose-<v>.tgz and tang-<v>.tgz: the pinned latchset
+# releases, built on the builder against base LibreSSL and packaged with
+# pkg_create, so pkg_add tracks them and pulls jansson and llhttp. tang's
+# package carries /etc/rc.d/tangd and creates _tang. Before packaging, the
+# built tangd has to serve a signed advertisement and do a key exchange that
+# matches jose's own result. Install them with the tang role (inner.yml).
+- name: Build jose and tang packages
+  hosts: builder
+  gather_facts: false
+  become: true
+  roles:
+    - settings
+  vars:
+    release: https://github.com/latchset
+    maintainer: acidnetworks.bastion_openbsd build_tang <root@localhost>
+  tasks:
+    - name: Build tools and libraries
+      ansible.builtin.command: pkg_add -I jansson llhttp meson ninja xz curl
+      register: build_deps
+      changed_when: build_deps.stdout | length > 0
+
+    - name: Make a private work directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: tang.
+      register: work
+
+    - name: Build the packages
+      block:
+        - name: Download the pinned releases
+          ansible.builtin.get_url:
+            url: "{{ release }}/{{ item.name }}/releases/download/v{{ item.version }}/{{ tarball }}"
+            dest: "{{ work.path }}/{{ item.name }}.tar.xz"
+            checksum: "sha256:{{ item.sha256 }}"
+            mode: "0600"
+          loop:
+            - { name: jose, version: "{{ jose_version }}", sha256: "{{ jose_sha256 }}" }
+            - { name: tang, version: "{{ tang_version }}", sha256: "{{ tang_sha256 }}" }
+          vars:
+            tarball: "{{ item.name }}-{{ item.version }}.tar.xz"
+
+        - name: Build jose
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}
+            xz -dc jose.tar.xz | tar xf -
+            cd jose-{{ jose_version }}
+            meson setup build --prefix=/usr/local --buildtype=release >../jose-setup.log 2>&1
+            ninja -C build >../jose-build.log 2>&1
+            DESTDIR={{ work.path | quote }}/stage-jose ninja -C build install >/dev/null
+          changed_when: true
+
+        # _POSIX_C_SOURCE hides mkdtemp and friends on OpenBSD; _BSD_SOURCE
+        # brings them back.
+        - name: Build tang against it
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}
+            s=$PWD/stage-jose/usr/local
+            xz -dc tang.tar.xz | tar xf -
+            cd tang-{{ tang_version }}
+            PKG_CONFIG_PATH=$s/lib/pkgconfig CFLAGS="-I$s/include -D_BSD_SOURCE" LDFLAGS="-L$s/lib" \
+              meson setup build --prefix=/usr/local --buildtype=release \
+              -Duser=_tang -Dgroup=_tang >../tang-setup.log 2>&1
+            ninja -C build >../tang-build.log 2>&1
+            DESTDIR={{ work.path | quote }}/stage-tang ninja -C build install >/dev/null
+          changed_when: true
+
+        - name: The built tangd advertises and exchanges keys like jose
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}
+            export LD_LIBRARY_PATH=$PWD/stage-jose/usr/local/lib PATH=$PWD/stage-jose/usr/local/bin:$PATH
+            mkdir check check/db
+            jose jwk gen -i '{"alg":"ES512"}' -o check/db/sig.jwk
+            jose jwk gen -i '{"alg":"ECMR"}' -o check/db/exc.jwk
+            stage-tang/usr/local/libexec/tangd -l -p 17654 check/db >check/tangd.log 2>&1 &
+            pid=$!
+            trap 'kill $pid 2>/dev/null || true' EXIT
+            sleep 2
+            kill -0 $pid || { cat check/tangd.log; exit 1; }
+            curl -sf http://127.0.0.1:17654/adv | jose fmt -j- -g payload -y -o- |
+              jose fmt -j- -Og keys -A -o- >/dev/null
+            kid=$(jose jwk thp -i check/db/exc.jwk)
+            jose jwk gen -i "$(jose fmt -j check/db/exc.jwk -Od x -d y -d d -o-)" -o check/client.jwk
+            jose jwk pub -i check/client.jwk -o check/client.pub.jwk
+            want=$(jose jwk exc -i '{"alg":"ECMR","key_ops":["deriveKey"]}' -l check/client.jwk -r check/db/exc.jwk)
+            got=$(curl -sf -X POST -H 'Content-Type: application/jwk+json' \
+              --data-binary @check/client.pub.jwk http://127.0.0.1:17654/rec/$kid)
+            [ -n "$got" ] && [ "$want" = "$got" ]
+          changed_when: false
+
+        - name: Stage directory for the rc script
+          ansible.builtin.file:
+            path: "{{ work.path }}/stage-tang/etc/rc.d"
+            state: directory
+            mode: "0755"
+
+        - name: Stage the rc script
+          ansible.builtin.copy:
+            src: tangd.rc
+            dest: "{{ work.path }}/stage-tang/etc/rc.d/tangd"
+            mode: "0555"
+
+        # OpenBSD names a shared library lib<name>.so.<major>.<minor>, without
+        # links; pkg_create wants its version as LIB<name>_VERSION.
+        - name: Package them
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}
+            lib=stage-jose/usr/local/lib
+            mv $lib/libjose.so.0.0.0 $lib/libjose.so.0.0
+            rm $lib/libjose.so $lib/libjose.so.0
+            rm -r stage-tang/usr/local/lib/systemd
+            files() { (cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort); }
+            { files stage-jose/usr/local | grep -v '^lib/libjose\.so'
+              echo '@lib lib/libjose.so.${LIBjose_VERSION}'; } >jose.plist
+            { echo '@newgroup _tang:{{ tang_uid }}'
+              echo '@newuser _tang:{{ tang_uid }}:_tang::tang daemon:/var/empty:/sbin/nologin'
+              files stage-tang/usr/local
+              echo '@rcscript ${RCDIR}/tangd'; } >tang.plist
+            echo 'JSON Object Signing and Encryption library and tool.' >jose.desc
+            echo 'Tang, the network key server for Clevis, run by rc.d/tangd.' >tang.desc
+            pkg_create -A amd64 -d jose.desc -D COMMENT='JSON Object Signing and Encryption' \
+              -D FULLPKGPATH=local/jose -D MAINTAINER={{ maintainer | quote }} -D LIBjose_VERSION=0.0 \
+              -f jose.plist -B stage-jose -p /usr/local \
+              -P devel/jansson:jansson-*:jansson-2.15.1 jose-{{ jose_version }}.tgz >/dev/null
+            pkg_create -A amd64 -d tang.desc -D COMMENT='Tang network key server' \
+              -D FULLPKGPATH=local/tang -D MAINTAINER={{ maintainer | quote }} -D RCDIR=/etc/rc.d \
+              -f tang.plist -B stage-tang -p /usr/local \
+              -P local/jose:jose-*:jose-{{ jose_version }} -P www/llhttp:llhttp-*:llhttp-9.4.3 \
+              tang-{{ tang_version }}.tgz >/dev/null
+          changed_when: true
+
+        - name: Fetch them into the deployment's .build
+          ansible.builtin.fetch:
+            src: "{{ work.path }}/{{ item }}"
+            dest: "{{ bastion_project_dir }}/.build/{{ item }}"
+            flat: true
+          loop:
+            - jose-{{ jose_version }}.tgz
+            - tang-{{ tang_version }}.tgz
+      always:
+        - name: Remove the work directory
+          ansible.builtin.file:
+            path: "{{ work.path }}"
+            state: absent

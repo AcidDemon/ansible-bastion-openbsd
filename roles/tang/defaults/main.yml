@@ -1,0 +1,9 @@
+---
+# Required, from the inventory (secrets): tang_sig_jwk and tang_exc_jwk, the
+# signing and exchange keys (`jose jwk gen -i '{"alg":"ES512"}'` and
+# '{"alg":"ECMR"}'). Keeping them in the inventory keeps every Clevis binding
+# across a rebuild. The packages come from build_tang.
+tang_port: 7654
+# Also fetch the advertisement from the controller at this address, e.g. the
+# host's tailnet address when pf only lets the tailnet in.
+tang_check_address: ""

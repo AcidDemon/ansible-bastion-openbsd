@@ -42,3 +42,11 @@ keydisk_size: 1M
 
 # Controller-side shell for tasks that need pipefail; NixOS has no /bin/bash.
 controller_bash: "{{ lookup('ansible.builtin.pipe', 'command -v bash') }}"
+
+# Tang for Clevis: build_tang builds these releases into OpenBSD packages
+# (jose against base LibreSSL). The package creates _tang with this uid.
+jose_version: "15"
+jose_sha256: 1d055c445392aa48d709ecd6e56220384ae2b480496e270818bddf1f219c8659
+tang_version: "16"
+tang_sha256: 2c205254265fdd211ebfc44920d5c0b1e7be4ad2a8deb33bae48861f80debb67
+tang_uid: 879

@@ -1,0 +1,95 @@
+---
+# Tang from the packages build_tang made, on keys from the inventory.
+- name: Look for the packages
+  ansible.builtin.command: pkg_info -e jose-{{ jose_version }} -e tang-{{ tang_version }}
+  register: tang_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install the packages
+  when: tang_installed.rc != 0
+  block:
+    - name: Copy them over
+      ansible.builtin.copy:
+        src: "{{ bastion_project_dir }}/.build/{{ item }}"
+        dest: /var/tmp/{{ item }}
+        mode: "0600"
+      loop:
+        - jose-{{ jose_version }}.tgz
+        - tang-{{ tang_version }}.tgz
+
+    # Built locally, so unsigned; jansson and llhttp come from the mirror.
+    - name: Add them
+      ansible.builtin.command: >-
+        pkg_add -D unsigned /var/tmp/jose-{{ jose_version }}.tgz
+        /var/tmp/tang-{{ tang_version }}.tgz
+      changed_when: true
+
+    - name: Remove the copies
+      ansible.builtin.file:
+        path: /var/tmp/{{ item }}
+        state: absent
+      loop:
+        - jose-{{ jose_version }}.tgz
+        - tang-{{ tang_version }}.tgz
+
+- name: Key directory
+  ansible.builtin.file:
+    path: /var/db/tang
+    state: directory
+    owner: _tang
+    group: _tang
+    mode: "0700"
+
+- name: Keys
+  ansible.builtin.copy:
+    content: "{{ item.jwk }}"
+    dest: /var/db/tang/{{ item.name }}.jwk
+    owner: _tang
+    group: _tang
+    mode: "0400"
+  loop:
+    - { name: sig, jwk: "{{ tang_sig_jwk }}" }
+    - { name: exc, jwk: "{{ tang_exc_jwk }}" }
+  no_log: true
+  notify: Restart tangd
+
+# rcctl only takes flags for an enabled service.
+- name: Enable tangd
+  ansible.builtin.service:
+    name: tangd
+    enabled: true
+
+- name: Read the service flags
+  ansible.builtin.command: rcctl get tangd flags
+  register: tang_flags
+  changed_when: false
+
+- name: Set the port
+  ansible.builtin.command: rcctl set tangd flags -l -p {{ tang_port }} /var/db/tang
+  when: tang_flags.stdout != '-l -p ' ~ tang_port ~ ' /var/db/tang'
+  changed_when: true
+  notify: Restart tangd
+
+- name: Run tangd
+  ansible.builtin.service:
+    name: tangd
+    state: started
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+- name: Tang advertises on the host
+  ansible.builtin.uri:
+    url: http://127.0.0.1:{{ tang_port }}/adv
+  register: tang_adv
+  until: tang_adv.status == 200
+  retries: 6
+  delay: 5
+
+- name: Tang advertises at the check address
+  ansible.builtin.uri:
+    url: http://{{ tang_check_address }}:{{ tang_port }}/adv
+  delegate_to: localhost
+  become: false
+  when: tang_check_address | length > 0
