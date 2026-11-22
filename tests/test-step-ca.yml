@@ -1,0 +1,123 @@
+---
+# step_ca on the unlocked lab target with a throwaway CA made here: step-ca
+# runs, its secrets are _step-ca's alone, /health answers over pf's public
+# port against the root certificate, /ssh/roots serves the SSH CA key, and a
+# second run changes nothing. The OIDC provisioner points at a public
+# discovery document; step-ca reads it at startup.
+- name: Throwaway CA
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Work directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: ca_dir
+
+    - name: Root, intermediate and SSH CA keys
+      ansible.builtin.shell: |
+        set -eu
+        cd {{ ca_dir.path | quote }}
+        printf '[int]\nbasicConstraints = critical, CA:TRUE, pathlen:0\n' >int.cnf
+        printf 'keyUsage = critical, keyCertSign, cRLSign\n' >>int.cnf
+        openssl ecparam -name prime256v1 -genkey -noout -out root.key
+        openssl req -x509 -new -key root.key -subj /CN=lab-root -days 2 \
+          -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+          -out root.crt
+        openssl ecparam -name prime256v1 -genkey -noout -out int.key
+        openssl req -new -key int.key -subj /CN=lab-intermediate -out int.csr
+        openssl x509 -req -in int.csr -CA root.crt -CAkey root.key -CAcreateserial -days 2 \
+          -extfile int.cnf -extensions int -out int.crt
+        openssl pkcs8 -topk8 -v2 aes-256-cbc -passout pass:labca -in int.key -out int.enc.key
+        ssh-keygen -q -t ed25519 -N '' -C lab-ssh-ca -f ssh_ca
+      changed_when: true
+
+    - name: Read them in
+      ansible.builtin.slurp:
+        src: "{{ ca_dir.path }}/{{ item }}"
+      loop: [root.crt, int.crt, int.enc.key, ssh_ca]
+      register: ca_files
+
+    - name: Variables for inner.yml
+      ansible.builtin.copy:
+        dest: "{{ ca_dir.path }}/vars.json"
+        mode: "0600"
+        content: "{{ ca_vars | to_json }}"
+      vars:
+        names: "{{ ca_files.results | map(attribute='item') }}"
+        f: "{{ dict(names | zip(ca_files.results | map(attribute='content') | map('b64decode'))) }}"
+        ca_vars:
+          inner_pf_public_tcp: [22, 8443]
+          step_ca_root_crt: "{{ f['root.crt'] }}"
+          step_ca_intermediate_crt: "{{ f['int.crt'] }}"
+          step_ca_intermediate_key: "{{ f['int.enc.key'] }}"
+          step_ca_ssh_key: "{{ f['ssh_ca'] }}"
+          step_ca_password: labca
+          step_ca_dns_names: [192.168.57.20]
+          step_ca_oidc_issuer: https://accounts.google.com/
+          step_ca_oidc_client_id: lab
+          step_ca_oidc_client_secret: lab
+          step_ca_oidc_admins: [admin@lab.invalid]
+          step_ca_oidc_domains: [lab.invalid]
+      no_log: true
+
+- name: The CA on the lab target
+  hosts: lab
+  gather_facts: false
+  roles:
+    - settings
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    ca: "{{ hostvars.localhost.ca_dir.path }}"
+    inner_run: ansible-playbook playbooks/inner.yml -l {{ inventory_hostname }} -e @{{ ca }}/vars.json
+  tasks:
+    - name: Run inner.yml with the throwaway CA
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: The CA runs, its secrets are its own
+      ansible.builtin.raw: |
+        rcctl check step_ca >/dev/null || { echo "step_ca not running"; exit 1; }
+        for f in /var/step-ca/config/ca.json /var/step-ca/secrets/*; do
+          [ "$(stat -f '%Su %Lp' "$f")" = "_step-ca 600" ] || { echo "$f: $(stat -f '%Su %Lp' "$f")"; exit 1; }
+        done
+        [ "$(stat -f '%Su %Lp' /var/step-ca/secrets)" = "_step-ca 700" ] || { echo "secrets dir open"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: /health answers on the public port
+      ansible.builtin.uri:
+        url: https://{{ ansible_host }}:8443/health
+        ca_path: "{{ ca }}/root.crt"
+        return_content: true
+      delegate_to: localhost
+      register: health
+      failed_when: health.json.status | default('') != 'ok'
+
+    - name: /ssh/roots serves the SSH CA key
+      ansible.builtin.uri:
+        url: https://{{ ansible_host }}:8443/ssh/roots
+        ca_path: "{{ ca }}/root.crt"
+        return_content: true
+      delegate_to: localhost
+      register: roots
+      failed_when: >-
+        (lookup('ansible.builtin.file', ca ~ '/ssh_ca.pub').split()[1])
+        not in (roots.json.userKey | default([]) | join(' '))
+
+    - name: A second run changes nothing
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: again
+      changed_when: false
+      failed_when: again.rc != 0 or not (again.stdout is search('lab\\s*:.*changed=0'))
+
+    - name: Drop the throwaway CA
+      ansible.builtin.file:
+        path: "{{ ca }}"
+        state: absent
+      delegate_to: localhost

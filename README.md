@@ -90,6 +90,7 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `tests/test-unlock.yml` | enrolled target | cold boot, outer `syspatch`, re-enrolling refused, unknown host key refused, wrong image, wrong identity, unlocked host, reboot back to outer |
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
 | `tests/test-inner.yml` | unlocked target | inner pf lets SSH in and only the allowlist out, DNS stays fixed, a ruleset that locks SSH out is rolled back, a saved Tailscale state is written once |
+| `tests/test-step-ca.yml` | unlocked target | step-ca with a throwaway CA: runs, secrets `_step-ca`-only, `/health` over pf's public port, `/ssh/roots` serves the SSH key, a second run changes nothing |
 | `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards, enrollment preflight |
 | `sh tests/test-age-tty.sh` | controller | a passphrase identity fails with plain age under Ansible and decrypts through `bin/age-tty` |
 | `sh tests/test-unlock-lookup.sh` | controller | `bin/unlock` finds the outer host without running a secrets vars plugin, says why when it cannot, takes it from `BASTION_OUTER_TARGET` under a playbook, and starts ssh only after age is done |
@@ -210,6 +211,19 @@ Ansible uses gets through; otherwise the run stops and the old ruleset returns b
 same node with the same address. With `tailscale_expected_ipv4` set the run checks that
 address and says what to do when the node needs a new login.
 
+## Certificate authority
+
+With `step_ca_root_crt` in the inventory, `inner` also runs step-ca (role `step_ca`, the
+OpenBSD package: user `_step-ca`, `/var/step-ca`). It serves TLS for `step_ca_dns_names`
+from the X.509 intermediate, signs SSH user and host certificates with `step_ca_ssh_key`,
+and has one OIDC provisioner (`step_ca_oidc_*`) with scopes `openid email ssh_principals`;
+the user certificate takes its principals from the `ssh_principals` claim. User
+certificates default to 8 h (24 h at most), host certificates to 8760 h. The keys come
+from the inventory, so a rebuilt host is the same CA; only the database (issued
+certificates, used tokens) starts empty. Open `step_ca_port` (8443) in
+`inner_pf_public_tcp` or `inner_pf_tailnet_tcp`. The run ends by fetching `/health` at
+the first DNS name, the way clients reach it.
+
 ## Rules that keep it bootable
 
 Never run `bioctl -d` on the inner volume. It writes `BIOC_SCNOAUTOASSEMBLE` into the
@@ -265,6 +279,7 @@ the keydisk and reboot:
     roles/settings/             defaults every playbook loads
     roles/inner_pf/             inner pf ruleset, fixed DNS, rollback guard
     roles/tailscale/            Tailscale with an optional saved state
+    roles/step_ca/              step-ca with an SSH CA and an OIDC provisioner
     galaxy.yml, meta/           collection metadata
     inventory/lab.yml           the lab's inventory
     packer/, Vagrantfile        lab

@@ -1,8 +1,9 @@
 ---
-# Firewall and Tailscale on the inner system: pf with an egress allowlist and a
-# lockout guard (role inner_pf), tailscaled with an optional saved state (role
-# tailscale). Run with -e target_host=<host> -K while the host is unlocked.
-- name: Inner system network
+# The inner system's services: pf with an egress allowlist and a lockout
+# guard (role inner_pf), tailscaled with an optional saved state (role
+# tailscale), step-ca when its values are in the inventory (role step_ca).
+# Run with -e target_host=<host> -K while the host is unlocked.
+- name: Inner system
   hosts: "{{ target_host if target_host is defined else 'inner' }}"
   gather_facts: false
   become: true
@@ -15,3 +16,5 @@
     - settings
     - inner_pf
     - tailscale
+    - role: step_ca
+      when: step_ca_root_crt is defined

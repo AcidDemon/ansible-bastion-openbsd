@@ -1,0 +1,41 @@
+{% set d = '/var/step-ca' %}
+{{ {
+  'root': d ~ '/certs/root_ca.crt',
+  'crt': d ~ '/certs/intermediate_ca.crt',
+  'key': d ~ '/secrets/intermediate_ca_key',
+  'address': ':' ~ step_ca_port,
+  'dnsNames': step_ca_dns_names,
+  'ssh': {
+    'userKey': d ~ '/secrets/ssh_user_ca_key',
+    'hostKey': d ~ '/secrets/ssh_host_ca_key',
+  },
+  'db': {'type': 'badgerv2', 'dataSource': d ~ '/db'},
+  'authority': {
+    'claims': {
+      'enableSSHCA': true,
+      'minUserSSHCertDuration': '5m',
+      'defaultUserSSHCertDuration': step_ca_user_cert_ttl,
+      'maxUserSSHCertDuration': step_ca_user_cert_max_ttl,
+      'minHostSSHCertDuration': '5m',
+      'defaultHostSSHCertDuration': step_ca_host_cert_ttl,
+      'maxHostSSHCertDuration': step_ca_host_cert_max_ttl,
+    },
+    'provisioners': [{
+      'type': 'OIDC',
+      'name': step_ca_oidc_name,
+      'clientID': step_ca_oidc_client_id,
+      'clientSecret': step_ca_oidc_client_secret,
+      'configurationEndpoint': step_ca_oidc_issuer ~ '.well-known/openid-configuration',
+      'admins': step_ca_oidc_admins,
+      'domains': step_ca_oidc_domains,
+      'listenAddress': ':10000',
+      'scopes': ['openid', 'email', 'ssh_principals'],
+      'claims': {
+        'enableSSHCA': true,
+        'defaultUserSSHCertDuration': step_ca_user_cert_ttl,
+        'maxUserSSHCertDuration': step_ca_user_cert_max_ttl,
+      },
+      'options': {'ssh': {'templateFile': d ~ '/templates/ssh/user.tpl'}},
+    }],
+  },
+} | to_nice_json(indent=2) }}

@@ -1,0 +1,14 @@
+---
+# Required, from the inventory: step_ca_root_crt, step_ca_intermediate_crt
+# (PEM), step_ca_dns_names, step_ca_oidc_issuer (ends in /),
+# step_ca_oidc_client_id. Secrets: step_ca_intermediate_key (the X.509
+# intermediate key), step_ca_ssh_key (signs user and host certificates),
+# step_ca_password (decrypts the keys), step_ca_oidc_client_secret.
+step_ca_port: 8443
+step_ca_oidc_name: oidc
+step_ca_oidc_admins: []
+step_ca_oidc_domains: []
+step_ca_user_cert_ttl: 8h
+step_ca_user_cert_max_ttl: 24h
+step_ca_host_cert_ttl: 8760h
+step_ca_host_cert_max_ttl: 87600h

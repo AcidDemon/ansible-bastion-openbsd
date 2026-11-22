@@ -1,0 +1,137 @@
+---
+# step-ca from the OpenBSD package (user _step-ca, /var/step-ca), with an SSH
+# CA and one OIDC provisioner. The keys come from the inventory, so the CA
+# keeps its identity across rebuilds; the database starts empty.
+- name: Install step-ca
+  ansible.builtin.command: pkg_add -I step-ca
+  args:
+    creates: /usr/local/bin/step-ca
+
+- name: Directories
+  ansible.builtin.file:
+    path: "/var/step-ca/{{ item.path }}"
+    state: directory
+    owner: _step-ca
+    group: _step-ca
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "", mode: "0750" }
+    - { path: certs, mode: "0755" }
+    - { path: config, mode: "0700" }
+    - { path: db, mode: "0700" }
+    - { path: secrets, mode: "0700" }
+    - { path: templates, mode: "0755" }
+    - { path: templates/ssh, mode: "0755" }
+
+- name: Certificates
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "/var/step-ca/certs/{{ item.name }}"
+    owner: _step-ca
+    group: _step-ca
+    mode: "0644"
+  loop:
+    - { name: root_ca.crt, content: "{{ step_ca_root_crt }}" }
+    - { name: intermediate_ca.crt, content: "{{ step_ca_intermediate_crt }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart step-ca
+
+# The SSH key signs both user and host certificates, as on NixOS darcy.
+- name: Keys and password
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "/var/step-ca/secrets/{{ item.name }}"
+    owner: _step-ca
+    group: _step-ca
+    mode: "0600"
+  loop:
+    - { name: intermediate_ca_key, content: "{{ step_ca_intermediate_key }}" }
+    - { name: ssh_user_ca_key, content: "{{ step_ca_ssh_key }}" }
+    - { name: ssh_host_ca_key, content: "{{ step_ca_ssh_key }}" }
+    - { name: password, content: "{{ step_ca_password }}" }
+  no_log: true
+  notify: Restart step-ca
+
+- name: SSH user certificate template
+  ansible.builtin.copy:
+    src: user.tpl
+    dest: /var/step-ca/templates/ssh/user.tpl
+    owner: _step-ca
+    group: _step-ca
+    mode: "0644"
+  notify: Restart step-ca
+
+- name: Configuration
+  ansible.builtin.template:
+    src: ca.json.j2
+    dest: /var/step-ca/config/ca.json
+    owner: _step-ca
+    group: _step-ca
+    mode: "0600"
+  no_log: true
+  notify: Restart step-ca
+
+# rcctl only takes flags for an enabled service.
+- name: Enable step-ca
+  ansible.builtin.service:
+    name: step_ca
+    enabled: true
+
+- name: Read the service flags
+  ansible.builtin.command: rcctl get step_ca flags
+  register: step_ca_flags
+  changed_when: false
+
+- name: Pass the password file
+  ansible.builtin.command: >-
+    rcctl set step_ca flags /var/step-ca/config/ca.json
+    --password-file=/var/step-ca/secrets/password
+  when: step_ca_flags.stdout != '/var/step-ca/config/ca.json --password-file=/var/step-ca/secrets/password'
+  changed_when: true
+  notify: Restart step-ca
+
+- name: Run step-ca
+  ansible.builtin.service:
+    name: step_ca
+    state: started
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+- name: Root certificate for the check
+  ansible.builtin.tempfile:
+    state: file
+  register: step_ca_root
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Write it
+  ansible.builtin.copy:
+    content: "{{ step_ca_root_crt }}"
+    dest: "{{ step_ca_root.path }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+# Through pf and DNS, the way clients reach it.
+- name: The CA answers
+  ansible.builtin.uri:
+    url: https://{{ step_ca_dns_names[0] }}:{{ step_ca_port }}/health
+    ca_path: "{{ step_ca_root.path }}"
+  register: step_ca_health
+  until: step_ca_health.status == 200
+  retries: 12
+  delay: 5
+  delegate_to: localhost
+  become: false
+
+- name: Drop the root certificate copy
+  ansible.builtin.file:
+    path: "{{ step_ca_root.path }}"
+    state: absent
+  delegate_to: localhost
+  become: false
+  changed_when: false
