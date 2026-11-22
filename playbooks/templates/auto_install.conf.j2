@@ -1,4 +1,5 @@
 System hostname = {{ v.inner_hostname }}
+DNS domain name = {{ v.dns_domain }}
 {% for i in v.install_interfaces %}
 Network interface to configure = {{ i.name }}
 IPv4 address for {{ i.name }} = {{ i.ipv4 }}

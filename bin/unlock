@@ -31,15 +31,28 @@ keyfile=$BASTION_KEYDISK_DIR/$host-keydisk.age
 [ -r "$BASTION_AGE_IDENTITY" ] ||
 	die "age could not decrypt: identity $BASTION_AGE_IDENTITY is not readable"
 
-# Runs in the current directory, the deployment's, whose ansible.cfg names
-# the inventory. The host keys are pinned next to that inventory.
-target=$(ansible "$host-outer" -o -m ansible.builtin.debug \
-	-a '{"msg": "{{ ansible_host }} {{ ansible_port }} {{ inventory_dir }}"}' 2>/dev/null |
-	sed -n 's/.*"msg": *"\([^ "]*\) \([0-9]*\) \([^"]*\)".*/\1 \2 \3/p')
-read -r addr port invdir <<<"$target" || true
-[ -n "${addr:-}" ] && [ -n "${port:-}" ] && [ -n "${invdir:-}" ] ||
-	die "cannot find $host-outer in the inventory of $PWD"
-known_hosts=$(dirname "$invdir")/.ansible/known_hosts
+# enroll and upgrade_inner pass the outer host as BASTION_OUTER_TARGET,
+# "<address> <port> <known_hosts file>": a nested ansible can run on another
+# Python than the playbook's (Nix wrappers put their own ansible-core first in
+# PATH) and fail to load the inventory.
+if [ -n "${BASTION_OUTER_TARGET:-}" ]; then
+	read -r addr port known_hosts <<<"$BASTION_OUTER_TARGET" || true
+	[ -n "${addr:-}" ] && [ -n "${port:-}" ] && [ -n "${known_hosts:-}" ] ||
+		die "BASTION_OUTER_TARGET needs <address> <port> <known_hosts file>"
+else
+	# By hand: look the host up in the inventory of the current directory, the
+	# deployment's; the host keys are pinned next to that inventory. Only the
+	# address and port are needed, so no vars plugin but host_group_vars runs:
+	# a SOPS plugin would decrypt secrets and ask for a PIN for nothing.
+	lookup=$(ANSIBLE_VARS_ENABLED=host_group_vars ansible "$host-outer" -o -m ansible.builtin.debug \
+		-a '{"msg": "{{ ansible_host }} {{ ansible_port }} {{ inventory_dir }}"}' 2>&1) ||
+		die "cannot look up $host-outer in the inventory of $PWD:"$'\n'"$lookup"
+	target=$(sed -n 's/.*"msg": *"\([^ "]*\) \([0-9]*\) \([^"]*\)".*/\1 \2 \3/p' <<<"$lookup")
+	read -r addr port invdir <<<"$target" || true
+	[ -n "${addr:-}" ] && [ -n "${port:-}" ] && [ -n "${invdir:-}" ] ||
+		die "cannot find $host-outer in the inventory of $PWD"
+	known_hosts=$(dirname "$invdir")/.ansible/known_hosts
+fi
 
 timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null ||
 	die "$host-outer ($addr:$port) is not answering: already unlocked, or down"
@@ -47,16 +60,24 @@ timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null ||
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
+# Decrypt completely before ssh starts: the age identity and a FIDO2 unlock
+# key can sit on the same YubiKey, and age fails with "generic error" while
+# ssh is using it. The plaintext stays in this process's memory, base64
+# because bash cannot hold NUL bytes.
+keydisk=$("$(dirname "$0")/age-tty" -d -i "$BASTION_AGE_IDENTITY" "$keyfile" | base64) ||
+	die "age could not decrypt $keyfile"
+
 # The outer host key must already be known (build-inner and enroll connect on
 # the outer port first); the keydisk never goes to a host seen for the first
 # time.
 set +e
-age -d -i "$BASTION_AGE_IDENTITY" "$keyfile" |
+printf '%s\n' "$keydisk" | base64 -d |
 	ssh -T -F /dev/null -o UserKnownHostsFile="$known_hosts" \
 		-o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
 		-p "$port" -i "$BASTION_UNLOCK_KEY" "root@$addr" ${mode:+"$mode"} 2>"$err"
-status=("${PIPESTATUS[@]}")
+rc=$?
 set -e
+unset keydisk
 cat "$err" >&2
 
 # The outer system says so right before it reboots, which drops the session.
@@ -64,5 +85,4 @@ if grep -q 'keydisk accepted' "$err"; then
 	echo "bin/unlock: $host is booting the inner system"
 	exit 0
 fi
-[ "${status[0]}" -eq 0 ] || die "age could not decrypt $keyfile"
-die "the outer system refused the keydisk (ssh exit ${status[1]})"
+die "the outer system refused the keydisk (ssh exit $rc)"

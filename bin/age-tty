@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# age with its PIN and passphrase prompts on the operator's terminal.
+#
+# Ansible runs every task in a new session without a terminal, so age cannot
+# open /dev/tty and a YubiKey identity fails with "A PIN is required". The
+# terminal is still there: ansible-playbook was started in it. Walk up the
+# process tree to the first process that has one and give age that terminal
+# as stdin, read-write because age prints its prompt there and reads the
+# answer when /dev/tty is missing, and as stderr, where the YubiKey asks for
+# a touch. The input file must be an argument, not stdin.
+# Without any terminal this is plain age.
+set -euo pipefail
+
+if ! { : </dev/tty; } 2>/dev/null; then
+	pid=$$
+	while [ "${pid:-0}" -gt 1 ]; do
+		tty=$(ps -o tty= -p "$pid" | tr -d ' ')
+		case $tty in
+		'' | '?' | '??') ;;
+		*) exec age "$@" <>"/dev/$tty" 2>"/dev/$tty" ;;
+		esac
+		pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+	done
+fi
+exec age "$@"

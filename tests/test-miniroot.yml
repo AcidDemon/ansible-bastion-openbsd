@@ -39,6 +39,8 @@
         test -s "$r/disklabel-outer.template" || { echo "missing template"; exit 1; }
         grep -qx 'System hostname = {{ hostvars[target_host ~ "-outer"].inner_hostname }}' "$r/auto_install.conf" ||
           { echo "hostname line missing"; exit 1; }
+        grep -qx 'DNS domain name = {{ hostvars[target_host ~ "-outer"].dns_domain }}' "$r/auto_install.conf" ||
+          { echo "domain line missing"; exit 1; }
         # Each key must be a question the installer asks; per-interface
         # questions carry the interface name, which the source spells $_if.
         bad=0

@@ -1,0 +1,110 @@
+---
+# inner.yml on the unlocked lab target. pf lets SSH in and nothing else, lets
+# out only what the allowlist names, keeps DNS on fixed servers, and rolls back
+# a ruleset that would lock SSH out. Tailscale writes a saved state only where
+# there is none. Needs an unlocked lab target; leaves it unlocked.
+- name: Inner pf and Tailscale on the lab target
+  hosts: lab
+  gather_facts: false
+  roles:
+    - settings
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    inner_run: ansible-playbook playbooks/inner.yml -l {{ inventory_hostname }}
+  tasks:
+    - name: Start without Tailscale state
+      ansible.builtin.raw: |
+        rcctl stop tailscaled >/dev/null 2>&1 || true
+        rm -rf /var/db/tailscale
+      become: true
+      changed_when: true
+
+    - name: Run inner.yml with an empty saved state
+      ansible.builtin.command:
+        cmd: "{{ inner_run }} -e '{\"tailscale_state\": \"{}\"}'"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: The role's ruleset is loaded, DNS is fixed, Tailscale runs on the saved state
+      ansible.builtin.raw: |
+        head -1 /etc/pf.conf | grep -q 'role inner_pf' || { echo "pf.conf not the role's"; exit 1; }
+        pfctl -sr | grep -q 'max-src-conn-rate' || { echo "ruleset not loaded"; exit 1; }
+        grep -q '^nameserver 1.1.1.1' /etc/resolv.conf || { echo "resolv.conf not fixed"; exit 1; }
+        ! grep -q resolvd /etc/resolv.conf || { echo "resolvd still writes resolv.conf"; exit 1; }
+        rcctl get resolvd flags | grep -q NO || { echo "resolvd still enabled"; exit 1; }
+        f=/var/db/tailscale/tailscaled.state
+        [ "$(stat -f %Lp "$f")" = 600 ] || { echo "state mode $(stat -f %Lp "$f")"; exit 1; }
+        rcctl check tailscaled >/dev/null || { echo "tailscaled not running"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: Allowed traffic goes out, the rest is refused
+      ansible.builtin.raw: |
+        ftp -o /dev/null https://cdn.openbsd.org/pub/OpenBSD/ >/dev/null 2>&1 || { echo "HTTPS out blocked"; exit 1; }
+        ! nc -z -w 3 1.1.1.1 80 2>/dev/null || { echo "TCP 80 out allowed"; exit 1; }
+        ! nc -z -w 3 9.9.9.9 853 2>/dev/null || { echo "TCP 853 out allowed"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: Listen on a port pf does not open
+      ansible.builtin.raw: |
+        nohup nc -k -l 8080 </dev/null >/dev/null 2>&1 &
+        echo $! >/tmp/test-inner-nc.pid
+      become: true
+      changed_when: true
+
+    - name: That port is not reachable from outside
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 8080
+        timeout: 5
+      delegate_to: localhost
+      register: closed
+      failed_when: closed.state is defined
+
+    - name: Stop the listener
+      ansible.builtin.raw: kill "$(cat /tmp/test-inner-nc.pid)"; rm -f /tmp/test-inner-nc.pid
+      become: true
+      changed_when: true
+
+    - name: Run inner.yml again with another saved state
+      ansible.builtin.command:
+        cmd: "{{ inner_run }} -e '{\"tailscale_state\": \"{\\\"marker\\\": 1}\"}'"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: The state tailscaled already has is kept
+      ansible.builtin.raw: "! grep -q marker /var/db/tailscale/tailscaled.state"
+      become: true
+      changed_when: false
+
+    - name: Checksum of the kept ruleset
+      ansible.builtin.raw: sha256 -q /etc/pf.conf
+      become: true
+      register: kept
+      changed_when: false
+
+    - name: Run inner.yml with a ruleset that shuts SSH out
+      ansible.builtin.command:
+        cmd: "{{ inner_run }} -e '{\"inner_pf_public_tcp\": []}'"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: lockout
+      changed_when: true
+      failed_when: lockout.rc == 0 or 'rolled back' not in lockout.stdout
+
+    - name: SSH comes back after the rollback
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port }}"
+        timeout: 180
+      delegate_to: localhost
+
+    - name: The ruleset on disk is the kept one
+      ansible.builtin.raw: sha256 -q /etc/pf.conf
+      become: true
+      register: after
+      changed_when: false
+      failed_when: after.stdout | trim != kept.stdout | trim

@@ -1,6 +1,7 @@
 ---
 # Binary patches for whichever layer is up: the outer system while the host
-# is locked, the inner system once it is unlocked. syspatch exits 2 when
+# is locked, the inner system once it is unlocked. The other layer is not
+# running and is skipped with a line that says so. syspatch exits 2 when
 # there was nothing to install, and asks to be run again after patching
 # itself.
 # rc(8) starts reorder_kernel in the background after sshd is already up;
@@ -12,9 +13,29 @@
   gather_facts: false
   roles:
     - settings
-  ignore_unreachable: true
   tasks:
-    - name: Apply binary patches
+    - name: Look for the outer system
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port }}"
+        timeout: 5
+      delegate_to: localhost
+      register: up
+      # A timeout result has no state.
+      failed_when: false
+
+    - name: Skip the outer system while the host is unlocked
+      when: up.state is not defined
+      block:
+        - name: Say why
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} is not running: the host is unlocked. Its
+              patches go on the next time the host is locked.
+        - name: Stop here for this layer
+          ansible.builtin.meta: end_host
+
+    - name: Wait for this boot's kernel relink (up to 10 minutes)
       ansible.builtin.raw: |
         bt=$(sysctl -n kern.boottime)
         i=0
@@ -26,6 +47,10 @@
           sleep 5
           i=$((i + 1))
         done
+      changed_when: false
+
+    - name: Apply binary patches
+      ansible.builtin.raw: |
         out=$(syspatch 2>&1); rc=$?
         printf '%s\n' "$out"
         case $out in *"run it again"*) syspatch; rc=$? ;; esac
@@ -39,15 +64,36 @@
   gather_facts: false
   roles:
     - settings
-  ignore_unreachable: true
   become: true
   tasks:
+    - name: Look for the inner system
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port }}"
+        timeout: 5
+      delegate_to: localhost
+      become: false
+      register: up
+      # A timeout result has no state.
+      failed_when: false
+
+    - name: Skip the inner system while the host is locked
+      when: up.state is not defined
+      block:
+        - name: Say why
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} is not running: the host is locked. Unlock
+              it with bin/unlock, then patch again.
+        - name: Stop here for this layer
+          ansible.builtin.meta: end_host
+
     - name: Bootstrap Python
       ansible.builtin.raw: test -x /usr/local/bin/python3 || pkg_add -I python%3
       register: python
       changed_when: "'python' in python.stdout"
 
-    - name: Apply binary patches
+    - name: Wait for this boot's kernel relink (up to 10 minutes)
       ansible.builtin.shell: |
         set -o pipefail
         bt=$(sysctl -n kern.boottime)
@@ -60,6 +106,11 @@
           sleep 5
           i=$((i + 1))
         done
+      changed_when: false
+
+    - name: Apply binary patches
+      ansible.builtin.shell: |
+        set -o pipefail
         out=$(syspatch 2>&1); rc=$?
         printf '%s\n' "$out"
         case $out in *"run it again"*) syspatch; rc=$? ;; esac

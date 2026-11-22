@@ -46,6 +46,7 @@
       ansible.builtin.raw: |
         test -z "$(bioctl softraid0 2>/dev/null)" || { echo "volume attached"; exit 1; }
         test ! -e /etc/boot.conf || { echo "boot.conf present"; exit 1; }
+        test "$(hostname)" = {{ inner_hostname }}.{{ dns_domain }} || { echo "outer hostname $(hostname)"; exit 1; }
         {{ keydisk_is_zero }}
       changed_when: false
 
@@ -189,6 +190,7 @@
       ansible.builtin.raw: |
         test ! -e /outer/etc/boot.conf || { echo "outer boot.conf present"; exit 1; }
         mount | grep -q ' on /outer type ffs (.*read-only' || { echo "/outer not mounted ro"; exit 1; }
+        test "$(hostname)" = {{ inner_hostname }}.{{ dns_domain }} || { echo "inner hostname $(hostname)"; exit 1; }
         {{ keydisk_is_zero }}
       become: true
       delegate_to: lab

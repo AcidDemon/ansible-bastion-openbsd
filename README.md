@@ -89,7 +89,11 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `tests/test-enroll-failure.yml` | fresh target | a failed first unlock does not leave the inner volume attached |
 | `tests/test-unlock.yml` | enrolled target | cold boot, outer `syspatch`, re-enrolling refused, unknown host key refused, wrong image, wrong identity, unlocked host, reboot back to outer |
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
+| `tests/test-inner.yml` | unlocked target | inner pf lets SSH in and only the allowlist out, DNS stays fixed, a ruleset that locks SSH out is rolled back, a saved Tailscale state is written once |
 | `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards, enrollment preflight |
+| `sh tests/test-age-tty.sh` | controller | a passphrase identity fails with plain age under Ansible and decrypts through `bin/age-tty` |
+| `sh tests/test-unlock-lookup.sh` | controller | `bin/unlock` finds the outer host without running a secrets vars plugin, says why when it cannot, takes it from `BASTION_OUTER_TARGET` under a playbook, and starts ssh only after age is done |
+| `sh tests/test-patch-skip.sh` | controller | `patch` skips the layer that is not running with a reason instead of an unreachable error |
 
 `sh tests/lint.sh` runs yamllint, ansible-lint, shellcheck and a syntax check of every
 playbook.
@@ -126,10 +130,10 @@ defaults. The outer host carries:
 
 | Variable | Value |
 |---|---|
-| `hcloud_server` | the Hetzner Cloud server to create, labelled `role=bastion` |
-| `hcloud_reference_server` | an existing server whose location and server type the new one takes, so its Primary IPs can move over |
+| `hcloud_server` | the Hetzner Cloud server to install on. Create it in the console first: `provision` never creates or resizes a server, and stops if this one does not exist. Give it the label your `hcloud.yml` selects on |
 | `hcloud_ssh_key` | Hetzner SSH key for the rescue system; `bastion-rescue` is uploaded from the first `admin_pubkey` line |
 | `inner_hostname`, `admin_user` | the inner system's hostname and admin login |
+| `dns_domain` | domain of both systems' hostname, e.g. `example.org`; without it the installer picks `my.domain` |
 | `admin_pubkey` | admin keys for the inner system; only the first line reaches the outer root |
 | `admin_password_hash` | `encrypt(1)` bcrypt hash of the admin password that `doas` asks for, in `secrets.sops.yml` |
 | `unlock_pubkey` | public half of `BASTION_UNLOCK_KEY` |
@@ -142,13 +146,13 @@ directory:
 
     ansible-galaxy collection install -r requirements.yml
     ansible-playbook acidnetworks.bastion_openbsd.build_miniroot -e target_host=<host>
-    ansible-playbook acidnetworks.bastion_openbsd.provision -e target_host=<host> -K
+    ansible-playbook acidnetworks.bastion_openbsd.provision -e target_host=<host> \
+      -e wipe_confirm=<host>-outer -K
 
 `provision` boots the rescue system, refuses to go on unless it sees exactly one disk
 (`sda`), writes the miniroot and reads it back, waits for the unattended install, then
-runs `outer_finalize`, `build_inner`, `enroll` and `patch` against that host only. An
-existing server is reused, never deleted, but its disk is overwritten; that needs
-`-e wipe_confirm=<host>-outer`. It refuses to start while `<host>-keydisk.age` exists in
+runs `outer_finalize`, `build_inner`, `enroll` and `patch` against that host only. The
+server has to exist already, and its disk is overwritten, hence `wipe_confirm`. It refuses to start while `<host>-keydisk.age` exists in
 `BASTION_KEYDISK_DIR`: move the old file away yourself before reprovisioning, so a new
 enrollment can never sit next to a key you still need. `-K` asks for the inner `doas`
 password the final patch play needs.
@@ -164,6 +168,12 @@ deploy directory's `.ansible/known_hosts` (`StrictHostKeyChecking=yes`); provisi
 records it when `build_inner` first connects on 2222. A failed unlock (wrong image, unreadable identity)
 leaves `/etc/boot.conf` alone and the keydisk zeroed.
 
+A YubiKey identity asks for its PIN, and a touch, on the terminal `ansible-playbook` runs
+in, also when `enroll` or `upgrade_inner` call `bin/unlock`. Ansible gives its tasks no
+terminal, so `bin/age-tty` hands age the one the playbook was started from. `bin/unlock`
+decrypts completely before ssh starts, so the age identity and a FIDO2 unlock key can
+share one YubiKey: they cannot use it at the same time.
+
 ## Patches and upgrades
 
 `patch` runs `syspatch` on whichever layer is up. Patch the outer system
@@ -175,6 +185,30 @@ outer system and unlocks with `bin/unlock --upgrade`. That writes a `boot.conf` 
 lines: `boot sr0a:/bsd.upgrade`, which runs the upgrade, and `boot sr0a:/bsd`, which the
 loader falls through to once the installer has removed `/bsd.upgrade`. The outer system is
 upgraded with a plain `sysupgrade` while it is up.
+
+## Inner system network
+
+    ansible-playbook acidnetworks.bastion_openbsd.inner -e target_host=<host> -K
+
+Run it while the host is unlocked. Role `inner_pf` writes the inner system's pf ruleset
+and fixes DNS on the servers it allows; role `tailscale` installs Tailscale and starts it.
+
+pf lets in the TCP ports in `inner_pf_public_tcp` (default 22, rate-limited like the
+outer system's SSH port), `inner_pf_tailnet_tcp` from the tailnet only, Tailscale's UDP
+port and ICMP. Out it lets only DHCP, IPv6 neighbour discovery, DNS to
+`inner_pf_dns_servers` and MagicDNS, NTP, HTTPS, Tailscale's UDP port, SSH to
+`inner_pf_ssh_destinations`, STUN to `inner_pf_stun_destinations` and ping to
+`inner_pf_icmp_destinations`; blocked packets go to pflog. `resolvd` is switched off and
+`/etc/resolv.conf` lists the first three DNS servers.
+
+A changed ruleset is loaded with the old one queued to come back after
+`inner_pf_rollback_seconds` (90). It is kept only once a new connection to the SSH port
+Ansible uses gets through; otherwise the run stops and the old ruleset returns by itself.
+
+`tailscale_state`, a saved `tailscaled.state` (from SOPS, say), is written to
+`/var/db/tailscale` only where there is no state yet, so a rebuilt host comes back as the
+same node with the same address. With `tailscale_expected_ipv4` set the run checks that
+address and says what to do when the node needs a new login.
 
 ## Rules that keep it bootable
 
@@ -222,12 +256,15 @@ the keydisk and reboot:
 ## Layout
 
     bin/unlock                  controller side of an unlock
+    bin/age-tty                 age with its PIN prompt on the operator's terminal
     files/outer/unlock.sh       forced command on the outer system
     files/inner/keydisk-wipe.sh inner boot hook
     files/install/              build-inner.sh and the inner disklabel template
     playbooks/                  build_miniroot, provision, outer_finalize, build_inner,
-                                enroll, patch, upgrade_inner
+                                enroll, patch, upgrade_inner, inner
     roles/settings/             defaults every playbook loads
+    roles/inner_pf/             inner pf ruleset, fixed DNS, rollback guard
+    roles/tailscale/            Tailscale with an optional saved state
     galaxy.yml, meta/           collection metadata
     inventory/lab.yml           the lab's inventory
     packer/, Vagrantfile        lab

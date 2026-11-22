@@ -1,0 +1,46 @@
+# Managed by acidnetworks.bastion_openbsd, role inner_pf. The next inner.yml
+# run replaces local changes.
+{% macro list(items) %}{ {{ items | join(' ') }} }{% endmacro %}
+{% set v6 = inner_pf_icmp_destinations | select('search', ':') | list %}
+{% set v4 = inner_pf_icmp_destinations | reject('search', ':') | list %}
+set skip on lo
+set block-policy return
+
+table <bruteforce> persist
+
+block
+block out log
+block in quick from <bruteforce>
+
+# In
+{% if inner_pf_public_tcp %}
+pass in proto tcp to port {{ list(inner_pf_public_tcp) }} keep state \
+	(max-src-conn-rate {{ inner_pf_conn_rate }}, overload <bruteforce> flush global)
+{% endif %}
+{% if inner_pf_tailnet_tcp %}
+pass in proto tcp from {{ list(inner_pf_tailnet) }} to port {{ list(inner_pf_tailnet_tcp) }}
+{% endif %}
+pass in proto udp to port {{ inner_pf_tailscale_port }}
+pass in inet proto icmp icmp-type echoreq
+pass in inet6 proto icmp6
+
+# Out
+pass out inet proto udp from port 68 to port 67
+pass out inet6 proto icmp6 icmp6-type { neighbrsol neighbradv routersol }
+pass out proto { tcp udp } to {{ list(inner_pf_dns_servers + inner_pf_magicdns) }} port 53
+pass out proto udp to port 123
+# packages, syspatch, Tailscale control and DERP, ntpd constraints
+pass out proto tcp to port 443
+pass out proto udp to port {{ inner_pf_tailscale_port }}
+{% if inner_pf_ssh_destinations %}
+pass out proto tcp to {{ list(inner_pf_ssh_destinations) }} port 22
+{% endif %}
+{% if inner_pf_stun_destinations %}
+pass out proto udp to {{ list(inner_pf_stun_destinations) }} port 3478
+{% endif %}
+{% if v4 %}
+pass out inet proto icmp icmp-type echoreq to {{ list(v4) }}
+{% endif %}
+{% if v6 %}
+pass out inet6 proto icmp6 icmp6-type echoreq to {{ list(v6) }}
+{% endif %}

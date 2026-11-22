@@ -7,7 +7,7 @@ d=$(mktemp -d /tmp/build-inner.XXXXXXXXXX)
 trap 'rm -rf "$d"' EXIT
 
 cat >"$d/inner.conf" <<'CONF'
-INNER_HOSTNAME={{ inner_hostname | quote }}
+INNER_HOSTNAME={{ (inner_hostname ~ '.' ~ dns_domain) | quote }}
 ADMIN_USER={{ admin_user | quote }}
 ADMIN_PUBKEY={{ admin_pubkey | quote }}
 ADMIN_PWHASH={{ admin_password_hash | quote }}

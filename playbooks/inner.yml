@@ -1,0 +1,17 @@
+---
+# Firewall and Tailscale on the inner system: pf with an egress allowlist and a
+# lockout guard (role inner_pf), tailscaled with an optional saved state (role
+# tailscale). Run with -e target_host=<host> -K while the host is unlocked.
+- name: Inner system network
+  hosts: "{{ target_host if target_host is defined else 'inner' }}"
+  gather_facts: false
+  become: true
+  pre_tasks:
+    - name: Bootstrap Python
+      ansible.builtin.raw: test -x /usr/local/bin/python3 || pkg_add -I python%3
+      register: python
+      changed_when: "'python' in python.stdout"
+  roles:
+    - settings
+    - inner_pf
+    - tailscale

@@ -1,0 +1,54 @@
+---
+# tailscale_state (optional, secret): a saved tailscaled.state, written only
+# where tailscaled has no state yet, so a node keeps its identity and address.
+# tailscale_expected_ipv4 (optional): fail unless the node comes up with it.
+- name: Install Tailscale
+  ansible.builtin.command: pkg_add -I tailscale
+  args:
+    creates: /usr/local/bin/tailscaled
+
+- name: State directory
+  ansible.builtin.file:
+    path: /var/db/tailscale
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0700"
+
+- name: Restore the saved state where there is none
+  ansible.builtin.copy:
+    content: "{{ tailscale_state }}"
+    dest: /var/db/tailscale/tailscaled.state
+    owner: root
+    group: wheel
+    mode: "0600"
+    force: false
+  no_log: true
+  when: tailscale_state is defined
+
+- name: Run tailscaled
+  ansible.builtin.service:
+    name: tailscaled
+    enabled: true
+    state: started
+
+- name: Read the tailnet address
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: tailscale_ip.rc == 0
+  failed_when: false
+  when: tailscale_expected_ipv4 is defined
+
+- name: The node came back as itself
+  ansible.builtin.assert:
+    that: (tailscale_ip.stdout | default('') | trim) == tailscale_expected_ipv4
+    fail_msg: >-
+      tailscale ip -4 says "{{ tailscale_ip.stdout | default('') | trim }}", expected
+      {{ tailscale_expected_ipv4 }}. If `doas tailscale status` says the node needs a
+      login, the saved state is older than the node key: create a pre-auth key on the
+      control server and run `doas tailscale up --login-server=<control URL>
+      --auth-key=<key>`.
+  when: tailscale_expected_ipv4 is defined

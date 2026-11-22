@@ -1,0 +1,21 @@
+---
+# TCP ports open to everyone, rate-limited like the outer system's SSH port:
+# a source over the rate lands in <bruteforce>.
+inner_pf_public_tcp: [22]
+inner_pf_conn_rate: "{{ outer_pf_conn_rate }}"
+# Extra TCP ports open only to the tailnet.
+inner_pf_tailnet: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+inner_pf_tailnet_tcp: []
+inner_pf_tailscale_port: 41641
+
+# Egress allowlist. DNS goes only to these servers, which also become
+# /etc/resolv.conf (OpenBSD reads the first three); MagicDNS is added for
+# tailscaled.
+inner_pf_dns_servers: [1.1.1.1, 9.9.9.9, "2606:4700:4700::1111", "2620:fe::fe"]
+inner_pf_magicdns: [100.100.100.100, "fd7a:115c:a1e0::53"]
+inner_pf_ssh_destinations: []
+inner_pf_stun_destinations: []
+inner_pf_icmp_destinations: []
+
+# A new ruleset that cuts off SSH is replaced by the old one after this long.
+inner_pf_rollback_seconds: 90

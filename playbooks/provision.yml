@@ -1,9 +1,10 @@
 ---
 # Provision a Hetzner Cloud server as an outer/inner bastion:
-#   create the server (or reuse it, after the wipe guard), boot the rescue
-#   system, write the custom miniroot to the disk, let the stock installer
-#   build the outer system, then finalize it, build the inner system, enroll
-#   the keydisk and patch.
+#   take the existing server named hcloud_server (after the wipe guard; this
+#   never creates or resizes a server, so its type and price stay what you
+#   picked in the Hetzner console), boot the rescue system, write the custom
+#   miniroot to the disk, let the stock installer build the outer system,
+#   then finalize it, build the inner system, enroll the keydisk and patch.
 #
 # Run with -e target_host=<host> from the deployment's directory, with
 # HCLOUD_TOKEN, BASTION_KEYDISK_DIR, BASTION_AGE_IDENTITY and
@@ -56,25 +57,22 @@
         project_dir: "{{ project }}"
         recipients: "{{ v.keydisk_age_recipients | default([]) }}"
 
-    - name: Read the reference server
-      hetzner.hcloud.server_info:
-        name: "{{ v.hcloud_reference_server }}"
-      register: reference
-
-    - name: Require the reference server
-      ansible.builtin.assert:
-        that: reference.hcloud_server_info | length == 1
-        fail_msg: "no hcloud server named {{ v.hcloud_reference_server }} to take location and type from"
-
     - name: Read the target server
       hetzner.hcloud.server_info:
         name: "{{ v.hcloud_server }}"
       register: existing
 
+    - name: Require the target server
+      ansible.builtin.assert:
+        that: existing.hcloud_server_info | length == 1
+        fail_msg: >-
+          no hcloud server named {{ v.hcloud_server }}: create it in the Hetzner
+          console first, provision never creates one
+
     - name: Wipe guard
       ansible.builtin.include_tasks: tasks/wipe-guard.yml
       vars:
-        server_exists: "{{ existing.hcloud_server_info | length > 0 }}"
+        server_exists: true
         guard_host: "{{ outer_host }}"
 
     - name: Upload the admin key for the rescue system
@@ -83,21 +81,6 @@
         public_key: "{{ v.admin_pubkey.splitlines() | first }}"
         state: present
       when: v.hcloud_ssh_key == 'bastion-rescue'
-
-    # An existing server keeps its ID and Primary IPs; the dd below replaces
-    # whatever is on its disk.
-    - name: Create the server
-      hetzner.hcloud.server:
-        name: "{{ v.hcloud_server }}"
-        server_type: "{{ reference.hcloud_server_info[0].server_type }}"
-        location: "{{ reference.hcloud_server_info[0].location }}"
-        image: debian-13
-        ssh_keys:
-          - "{{ v.hcloud_ssh_key }}"
-        labels:
-          role: bastion
-        state: present
-      when: existing.hcloud_server_info | length == 0
 
     - name: Boot the rescue system
       hetzner.hcloud.server:

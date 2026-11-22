@@ -73,7 +73,9 @@
         - name: Decrypt the copy and hash it
           ansible.builtin.shell: |
             set -o pipefail
-            age -d -i {{ identity | quote }} {{ (keyfile ~ '.new') | quote }} | sha256sum | cut -d' ' -f1
+            # age-tty: a YubiKey identity asks for its PIN on the terminal of ansible-playbook.
+            {{ repo }}/bin/age-tty -d -i {{ identity | quote }} {{ (keyfile ~ '.new') | quote }} |
+              sha256sum | cut -d' ' -f1
           args:
             executable: "{{ controller_bash }}"
           delegate_to: localhost
@@ -126,6 +128,8 @@
           ansible.builtin.command:
             cmd: "{{ repo }}/bin/unlock {{ host }}"
             chdir: "{{ bastion_project_dir }}"
+          environment:
+            BASTION_OUTER_TARGET: "{{ ansible_host }} {{ ansible_port }} {{ bastion_project_dir }}/.ansible/known_hosts"
           delegate_to: localhost
           changed_when: true
 
