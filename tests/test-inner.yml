@@ -44,6 +44,8 @@
         ftp -o /dev/null https://cdn.openbsd.org/pub/OpenBSD/ >/dev/null 2>&1 || { echo "HTTPS out blocked"; exit 1; }
         ! nc -z -w 3 1.1.1.1 80 2>/dev/null || { echo "TCP 80 out allowed"; exit 1; }
         ! nc -z -w 3 9.9.9.9 853 2>/dev/null || { echo "TCP 853 out allowed"; exit 1; }
+        ping -c 1 -w 3 1.1.1.1 >/dev/null || { echo "ping to an allowed address blocked"; exit 1; }
+        ! ping -c 1 -w 3 8.8.4.4 >/dev/null 2>&1 || { echo "ping to any address allowed"; exit 1; }
       become: true
       changed_when: false
 

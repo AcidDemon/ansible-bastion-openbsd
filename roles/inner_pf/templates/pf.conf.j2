@@ -39,8 +39,8 @@ pass out proto tcp to {{ list(inner_pf_ssh_destinations) }} port 22
 pass out proto udp to {{ list(inner_pf_stun_destinations) }} port 3478
 {% endif %}
 {% if v4 %}
-pass out inet proto icmp icmp-type echoreq to {{ list(v4) }}
+pass out inet proto icmp to {{ list(v4) }} icmp-type echoreq
 {% endif %}
 {% if v6 %}
-pass out inet6 proto icmp6 icmp6-type echoreq to {{ list(v6) }}
+pass out inet6 proto icmp6 to {{ list(v6) }} icmp6-type echoreq
 {% endif %}

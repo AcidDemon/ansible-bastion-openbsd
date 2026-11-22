@@ -42,5 +42,10 @@ all:
           ansible_become_method: doas
           ansible_become_password: labpassword
           ansible_python_interpreter: /usr/local/bin/python3
+          # Every inner_pf rule renders: one destination of each family.
+          inner_pf_ssh_destinations: [192.168.57.1, "fd00::1"]
+          inner_pf_stun_destinations: [192.168.57.1]
+          inner_pf_icmp_destinations: [1.1.1.1, "2620:fe::fe"]
+          inner_pf_tailnet_tcp: [7654]
           # where bin/unlock and the tests find the lab's keydisk and keys
           lab_domain: ansible-bastion-openbsd_target
