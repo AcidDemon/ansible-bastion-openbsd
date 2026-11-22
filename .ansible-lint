@@ -1,0 +1,4 @@
+---
+# Commit messages are the changelog.
+skip_list:
+  - galaxy[no-changelog]

@@ -2,6 +2,8 @@
 - name: Lab builder VM is a usable OpenBSD 8.0 build host
   hosts: builder
   gather_facts: false
+  roles:
+    - settings
   tasks:
     - name: Read release
       ansible.builtin.command: uname -r

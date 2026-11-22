@@ -1,10 +1,12 @@
 ---
 # Acceptance test for the boot and unlock flow on the lab target. Expects an
-# enrolled target (build-inner.yml and enroll.yml have run). Leaves the
+# enrolled target (build_inner.yml and enroll.yml have run). Leaves the
 # target unlocked.
 - name: Unlock flow on the lab target
   hosts: lab-outer
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     domain: "{{ hostvars['lab'].lab_domain }}"
@@ -132,7 +134,7 @@
 
     - name: Build the inner system again
       ansible.builtin.command:
-        cmd: ansible-playbook playbooks/build-inner.yml -l {{ inventory_hostname }}
+        cmd: ansible-playbook playbooks/build_inner.yml -l {{ inventory_hostname }}
         chdir: "{{ repo }}"
       delegate_to: localhost
       register: rebuild

@@ -1,4 +1,7 @@
 ---
+# Records whether the preflight stopped, then compares that with the case.
+# Comparing inside the rescue would take any failure, the "let through"
+# assertion included, for a stop.
 - name: "Preflight: {{ case.name }}"
   block:
     - name: "Preflight: {{ case.name }}"
@@ -7,13 +10,18 @@
         keydir: "{{ case.keydir }}"
         identity: "{{ case.identity }}"
         keyfile: "{{ case.keydir }}/{{ case.host }}-keydisk.age"
+        project_dir: "{{ repo }}"
+        recipients: "{{ case.recipients | default(['age1example']) }}"
 
-    - name: "Preflight passed: {{ case.name }}"
-      ansible.builtin.assert:
-        that: case.pass
-        fail_msg: "preflight let {{ case.name }} through"
+    - name: "Preflight let it through: {{ case.name }}"
+      ansible.builtin.set_fact:
+        preflight_result: passed
   rescue:
     - name: "Preflight stopped: {{ case.name }}"
-      ansible.builtin.assert:
-        that: not case.pass
-        fail_msg: "{{ case.name }}: {{ ansible_failed_result.msg | default('') }}"
+      ansible.builtin.set_fact:
+        preflight_result: stopped
+
+- name: "Expected outcome: {{ case.name }}"
+  ansible.builtin.assert:
+    that: preflight_result == ('passed' if case.pass else 'stopped')
+    fail_msg: "{{ case.name }}: preflight {{ preflight_result }}"

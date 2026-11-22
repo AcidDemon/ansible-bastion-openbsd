@@ -5,6 +5,8 @@
 - name: Upgrade the inner system
   hosts: inner
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     outer: "{{ hostvars[inventory_hostname ~ '-outer'] }}"
@@ -31,7 +33,7 @@
     - name: Unlock into the upgrade kernel
       ansible.builtin.command:
         cmd: "{{ repo }}/bin/unlock --upgrade {{ inventory_hostname }}"
-        chdir: "{{ repo }}"
+        chdir: "{{ bastion_project_dir }}"
       delegate_to: localhost
       changed_when: true
 

@@ -1,5 +1,0 @@
----
-# Hetzner Cloud servers labelled role=bastion; the API token comes from
-# HCLOUD_TOKEN.
-plugin: hetzner.hcloud.hcloud
-label_selector: role=bastion

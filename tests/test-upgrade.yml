@@ -5,6 +5,8 @@
 - name: Inner upgrade cycle on the lab target
   hosts: lab
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     unlock_env:
@@ -19,7 +21,7 @@
 
     - name: Upgrade
       ansible.builtin.command:
-        cmd: ansible-playbook playbooks/upgrade-inner.yml -l {{ inventory_hostname }} -e sysupgrade_flags=-f
+        cmd: ansible-playbook playbooks/upgrade_inner.yml -l {{ inventory_hostname }} -e sysupgrade_flags=-f
         chdir: "{{ repo }}"
       environment: "{{ unlock_env }}"
       delegate_to: localhost

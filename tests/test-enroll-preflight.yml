@@ -3,16 +3,26 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
-    existing_dir: "{{ lookup('ansible.builtin.pipe', 'mktemp -d') }}"
+    existing_dir: "{{ existing.path }}"
     cases:
       - { name: keydisk dir unset, keydir: "", identity: /x, host: h, pass: false }
       - { name: identity unset, keydir: /nonexistent-dir, identity: "", host: h, pass: false }
       - { name: keydisk dir inside the repo, keydir: "{{ repo }}/keys", identity: /x, host: h, pass: false }
       - { name: keydisk file exists, keydir: "{{ existing_dir }}", identity: /x, host: taken, pass: false }
+      - { name: no recipients, keydir: "{{ existing_dir }}", identity: /x, host: fresh, recipients: [], pass: false }
       - { name: fresh host, keydir: "{{ existing_dir }}", identity: /x, host: fresh, pass: true }
   tasks:
+    # A task, not a lookup in vars: a lazy lookup would make a new directory
+    # every time a case reads it.
+    - name: Make a keydisk directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: existing
+
     - name: Put a keydisk file in place for the taken host
       ansible.builtin.copy:
         content: "not a key\n"

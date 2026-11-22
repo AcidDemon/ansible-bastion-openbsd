@@ -2,6 +2,8 @@
 - name: Wipe guard refuses to touch an existing server without confirmation
   hosts: localhost
   gather_facts: false
+  roles:
+    - settings
   vars:
     cases:
       - { name: new server, exists: false, confirm: "", pass: true }

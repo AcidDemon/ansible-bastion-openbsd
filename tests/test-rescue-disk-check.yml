@@ -2,6 +2,8 @@
 - name: Provisioning only writes to the rescue system's one and only disk
   hosts: localhost
   gather_facts: false
+  roles:
+    - settings
   vars:
     cases:
       - { name: one disk sda, out: "sda disk\nsr0 rom", pass: true }

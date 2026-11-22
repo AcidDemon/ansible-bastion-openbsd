@@ -3,11 +3,13 @@
 # prove the copy decrypts to the same bytes, record its hash for unlock, then
 # zero the keydisk and run the first unlock. The plaintext only crosses a pipe.
 #
-# Needs BASTION_KEYDISK_DIR (outside this repo), BASTION_AGE_IDENTITY and
-# BASTION_UNLOCK_KEY in the environment.
+# Needs BASTION_KEYDISK_DIR (outside the deployment's directory),
+# BASTION_AGE_IDENTITY and BASTION_UNLOCK_KEY in the environment.
 - name: Enroll the keydisk
   hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     host: "{{ inventory_hostname | regex_replace('-outer$', '') }}"
@@ -16,15 +18,18 @@
     identity: "{{ lookup('env', 'BASTION_AGE_IDENTITY') }}"
     key_path: >-
       {{ ansible_ssh_private_key_file if ansible_ssh_private_key_file is abs
-         else repo ~ '/' ~ ansible_ssh_private_key_file }}
+         else bastion_project_dir ~ '/' ~ ansible_ssh_private_key_file }}
     outer_ssh: >-
-      ssh -F /dev/null -o UserKnownHostsFile={{ repo }}/.ansible/known_hosts
+      ssh -F /dev/null -o UserKnownHostsFile={{ bastion_project_dir }}/.ansible/known_hosts
       -o StrictHostKeyChecking=yes -o BatchMode=yes -p {{ outer_ssh_port }}
       {{ ('-i ' ~ key_path) if ansible_ssh_private_key_file is defined else '' }}
       root@{{ ansible_host }}
   tasks:
     - name: Preflight
       ansible.builtin.include_tasks: tasks/enroll-preflight.yml
+      vars:
+        project_dir: "{{ bastion_project_dir }}"
+        recipients: "{{ keydisk_age_recipients }}"
 
     - name: Hash the keydisk on the outer system
       ansible.builtin.raw: |
@@ -120,7 +125,7 @@
         - name: Unlock
           ansible.builtin.command:
             cmd: "{{ repo }}/bin/unlock {{ host }}"
-            chdir: "{{ repo }}"
+            chdir: "{{ bastion_project_dir }}"
           delegate_to: localhost
           changed_when: true
 

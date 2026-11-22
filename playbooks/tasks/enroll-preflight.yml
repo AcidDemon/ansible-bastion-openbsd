@@ -1,13 +1,19 @@
 ---
-# Inputs: keydir, identity, keyfile. Runs before any disk is touched, from
-# provision.yml and enroll.yml.
+# Inputs: keydir, identity, keyfile, project_dir (the deployment's directory)
+# and recipients. Runs before any disk is touched, from provision.yml and
+# enroll.yml.
 - name: Check the enrollment environment
   ansible.builtin.assert:
     that:
       - keydir | length > 0
       - identity | length > 0
-      - not ((keydir | realpath) ~ '/').startswith(((playbook_dir | dirname) | realpath) ~ '/')
-    fail_msg: set BASTION_KEYDISK_DIR (outside this repo) and BASTION_AGE_IDENTITY
+      - not ((keydir | realpath) ~ '/').startswith((project_dir | realpath) ~ '/')
+    fail_msg: set BASTION_KEYDISK_DIR (outside {{ project_dir }}) and BASTION_AGE_IDENTITY
+
+- name: Require keydisk recipients
+  ansible.builtin.assert:
+    that: recipients | length > 0
+    fail_msg: set keydisk_age_recipients in the inventory
 
 - name: Look for an existing keydisk file
   ansible.builtin.stat:

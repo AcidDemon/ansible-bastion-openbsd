@@ -2,6 +2,8 @@
 - name: Outer system is locked down and only takes the unlock key for unlock
   hosts: outer
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     ssh_opts: >-

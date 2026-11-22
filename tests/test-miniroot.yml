@@ -2,6 +2,8 @@
 - name: Built miniroot carries a response file the installer can answer from
   hosts: builder
   gather_facts: false
+  roles:
+    - settings
   become: true
   vars:
     image: "../.packer/{{ target_host }}-miniroot{{ obsd_short }}.img"

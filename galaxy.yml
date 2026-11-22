@@ -1,0 +1,47 @@
+---
+namespace: acidnetworks
+name: bastion_openbsd
+version: 0.1.0
+readme: README.md
+authors:
+  - AcidDemon <c.schlueter@acidnetworks.net>
+description: >-
+  OpenBSD bastion on Hetzner Cloud: an unencrypted outer system that boots on
+  its own and unlocks the encrypted inner system with a keydisk piped from the
+  admin's machine.
+license:
+  - MIT
+tags:
+  - openbsd
+  - bastion
+  - hetzner
+  - infrastructure
+repository: https://github.com/AcidDemon/ansible-bastion-openbsd
+dependencies:
+  community.sops: "*"
+  hetzner.hcloud: "*"
+# Ship playbooks/, roles/, files/, bin/ and the docs. The rest is the lab and
+# dev scaffolding.
+build_ignore:
+  - .ansible
+  - .ansible-lint
+  - .ansible-lint-ignore
+  - .claude
+  - .envrc
+  - .envrc.local
+  - .git
+  - .gitignore
+  - .packer
+  - .superpowers
+  - .vagrant
+  - .yamllint
+  - ansible.cfg
+  - collections
+  - docs
+  - inventory
+  - packer
+  - requirements.yml
+  - scripts
+  - tests
+  - Vagrantfile
+  - "*.tar.gz"

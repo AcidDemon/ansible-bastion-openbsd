@@ -32,29 +32,31 @@ installer builds the outer system, and the inner one is built from there.
 ## Controller
 
 `ansible` with the `hetzner.hcloud` and `community.sops` collections, `age` (and
-`age-plugin-yubikey` for a YubiKey identity), `bash`. The lab also needs `vagrant` with
-`vagrant-libvirt`, `packer`, `qemu-img` and `virsh`.
+`age-plugin-yubikey` for a YubiKey identity), `bash`. `hetzner.hcloud` needs
+`python-dateutil` and `requests` in Ansible's own Python. The lab also needs `vagrant`
+with `vagrant-libvirt`, `packer`, `qemu-img` and `virsh`.
 
     direnv allow   # or: export ANSIBLE_CONFIG=$PWD/ansible.cfg; unset ANSIBLE_SSH_ARGS
     ansible-galaxy collection install -r requirements.yml
 
 `.envrc` unsets `ANSIBLE_SSH_ARGS`, which would otherwise replace `ssh_args` from
-`ansible.cfg`. Connection options that matter (`-F /dev/null`, the repo's own
-`.ansible/known_hosts`) are inventory vars, so they hold either way.
+`ansible.cfg`. The connection options that matter (`-F /dev/null`, the deployment's own
+`.ansible/known_hosts`) are variables in the `settings` role, so they hold either way.
 
-Put these in `.envrc.local`, which git ignores:
+Enrollment, unlocking and provisioning read these from the environment. Put them in
+`.envrc.local`, which git ignores:
 
 | Variable | Used by | Value |
 |---|---|---|
-| `BASTION_KEYDISK_DIR` | `enroll.yml`, `bin/unlock` | directory for `<host>-keydisk.age`, outside this repo |
-| `BASTION_AGE_IDENTITY` | `enroll.yml`, `bin/unlock` | age identity that decrypts the keydisk file (YubiKey stub or key file) |
-| `BASTION_UNLOCK_KEY` | `bin/unlock`, darcy inventory | private SSH key the outer system only accepts for `unlock` |
-| `HCLOUD_TOKEN` | `provision.yml`, `inventory/hcloud.yml` | Hetzner Cloud API token |
-| `ANSIBLE_INVENTORY` | everything | `inventory/hosts.yml,inventory/hcloud.yml` for real hosts; unset for the lab |
+| `BASTION_KEYDISK_DIR` | `enroll`, `bin/unlock` | directory for `<host>-keydisk.age`, outside the deploy directory |
+| `BASTION_AGE_IDENTITY` | `enroll`, `bin/unlock` | age identity that decrypts the keydisk file (YubiKey stub or key file) |
+| `BASTION_UNLOCK_KEY` | `bin/unlock`, the inventory's `unlock_pubkey` | private SSH key the outer system only accepts for `unlock` |
+| `HCLOUD_TOKEN` | `provision`, the hcloud inventory | Hetzner Cloud API token |
 
-The keydisk file is the only key to an inner system. Keep it out of this public repo,
-`enroll.yml` refuses to write it here, and give it an off-site copy. It is encrypted to every
-entry in `keydisk_age_recipients`, so a backup identity can stand in for a lost YubiKey.
+The keydisk file is the only key to an inner system. Keep it out of every repo
+(`enroll` refuses to write it inside the deploy directory) and give it an off-site copy.
+It is encrypted to every entry in `keydisk_age_recipients`, so a backup identity can
+stand in for a lost YubiKey.
 
 ## Lab
 
@@ -64,11 +66,14 @@ the custom miniroot from its disk, which is exactly what a Hetzner server does a
 rescue `dd`.
 
     scripts/build-builder-box.sh && vagrant up builder
-    ansible-playbook playbooks/build-miniroot.yml -e target_host=lab
+    ansible-playbook playbooks/build_miniroot.yml -e target_host=lab
     scripts/build-target-box.sh lab && vagrant up target
-    ansible-playbook playbooks/outer-finalize.yml -l lab-outer
-    ansible-playbook playbooks/build-inner.yml -l lab-outer
+    ansible-playbook playbooks/outer_finalize.yml -l lab-outer
+    ansible-playbook playbooks/build_inner.yml -l lab-outer
     ansible-playbook playbooks/enroll.yml -l lab-outer
+
+The checkout is the lab's deploy directory: `inventory/lab.yml` is its inventory, and
+`.ansible/` and `.packer/` hold its state.
 
 The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 `lab-age.key`) and `BASTION_KEYDISK_DIR=$HOME/.cache/ansible-bastion-openbsd/lab-keys`.
@@ -84,48 +89,88 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `tests/test-enroll-failure.yml` | fresh target | a failed first unlock does not leave the inner volume attached |
 | `tests/test-unlock.yml` | enrolled target | cold boot, outer `syspatch`, re-enrolling refused, unknown host key refused, wrong image, wrong identity, unlocked host, reboot back to outer |
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
-| `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards |
+| `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards, enrollment preflight |
 
 `sh tests/lint.sh` runs yamllint, ansible-lint, shellcheck and a syntax check of every
 playbook.
 
-## Provisioning a server
+## Deploying
 
-Darcy's inventory lives in `inventory/hosts.yml` and `inventory/host_vars/darcy-outer/`.
-The server (`hcloud_server`, labelled `role=bastion`) is created in the location and with
-the server type of `hcloud_reference_server`, the NixOS darcy it replaces, so that server's
-Primary IPs can move over later. Create `inventory/host_vars/darcy-outer/secrets.sops.yml`
-with `admin_password_hash` (an `encrypt(1)` bcrypt hash) and encrypt it with sops.
+This repo is the Ansible collection `acidnetworks.bastion_openbsd`. Real hosts live in a
+deploy directory of their own, usually in a private repo, which pins the collection and
+holds the inventory and the secrets:
 
-    ansible-playbook playbooks/build-miniroot.yml -e target_host=darcy   # needs the lab builder
-    ansible-playbook playbooks/provision.yml -e target_host=darcy
+    ansible.cfg                 inventory = inventory, collections_path = collections
+    requirements.yml            this collection, pinned to a tag
+    inventory/
+      hosts.yml                 <host>-outer in outer, <host> in inner, a builder
+      hcloud.yml                plugin: hetzner.hcloud.hcloud, label_selector: role=bastion
+      group_vars/all/           keydisk_age_recipients
+      host_vars/<host>-outer/   server and install settings, secrets.sops.yml
+    .sops.yaml
 
-`provision.yml` boots the rescue system, refuses to go on unless it sees exactly one disk
+    # requirements.yml
+    collections:
+      - name: git+https://github.com/AcidDemon/ansible-bastion-openbsd.git
+        type: git
+        version: v0.1.0
+
+`ansible.cfg` needs `vars_plugins_enabled = host_group_vars,community.sops.sops` for the
+SOPS files and the same `[ssh_connection]` settings as this repo's. Pinned host keys and
+rendered scripts go to `.ansible/` in the deploy directory, built images to `.packer/`.
+
+Each server is two inventory hosts with the same address: `<host>-outer` (port 2222, root)
+and `<host>` (port 22, the admin user, `ansible_become_method: doas`). Write both ports as
+plain numbers. `bin/unlock` looks them up with ad-hoc `ansible`, which does not load role
+defaults. The outer host carries:
+
+| Variable | Value |
+|---|---|
+| `hcloud_server` | the Hetzner Cloud server to create, labelled `role=bastion` |
+| `hcloud_reference_server` | an existing server whose location and server type the new one takes, so its Primary IPs can move over |
+| `hcloud_ssh_key` | Hetzner SSH key for the rescue system; `bastion-rescue` is uploaded from the first `admin_pubkey` line |
+| `inner_hostname`, `admin_user` | the inner system's hostname and admin login |
+| `admin_pubkey` | admin keys for the inner system; only the first line reaches the outer root |
+| `admin_password_hash` | `encrypt(1)` bcrypt hash of the admin password that `doas` asks for, in `secrets.sops.yml` |
+| `unlock_pubkey` | public half of `BASTION_UNLOCK_KEY` |
+| `install_interfaces` | interfaces for the installer, e.g. `{ name: vio0, ipv4: autoconf }` |
+
+Everything else (release, ports, sizes) has a default in `roles/settings/defaults/main.yml`
+that the inventory can override. `build_miniroot` runs on the `builder` group, an OpenBSD
+machine for `rdsetroot` and `signify`; the lab builder VM will do. From the deploy
+directory:
+
+    ansible-galaxy collection install -r requirements.yml
+    ansible-playbook acidnetworks.bastion_openbsd.build_miniroot -e target_host=<host>
+    ansible-playbook acidnetworks.bastion_openbsd.provision -e target_host=<host> -K
+
+`provision` boots the rescue system, refuses to go on unless it sees exactly one disk
 (`sda`), writes the miniroot and reads it back, waits for the unattended install, then
-runs `outer-finalize.yml`, `build-inner.yml`, `enroll.yml` and `patch.yml` against darcy
-only. An existing server is reused, never deleted, but its disk is overwritten; that needs
-`-e wipe_confirm=darcy-outer`. It refuses to start while `<host>-keydisk.age` exists in
+runs `outer_finalize`, `build_inner`, `enroll` and `patch` against that host only. An
+existing server is reused, never deleted, but its disk is overwritten; that needs
+`-e wipe_confirm=<host>-outer`. It refuses to start while `<host>-keydisk.age` exists in
 `BASTION_KEYDISK_DIR`: move the old file away yourself before reprovisioning, so a new
-enrollment can never sit next to a key you still need. Add `-K` for the inner `doas`
+enrollment can never sit next to a key you still need. `-K` asks for the inner `doas`
 password the final patch play needs.
 
 ## Unlocking
 
-    bin/unlock darcy
+    collections/ansible_collections/acidnetworks/bastion_openbsd/bin/unlock <host>
 
-The outer system answers on port 2222 only while darcy is locked. `bin/unlock` says so
-when it does not, and changes nothing. It only sends the keydisk to a host key already in
-`.ansible/known_hosts` (`StrictHostKeyChecking=yes`); provisioning records it when
-`build-inner.yml` first connects on 2222. A failed unlock (wrong image, unreadable identity)
+Run it from the deploy directory, where `ansible.cfg` finds the inventory. The outer
+system answers on port 2222 only while the host is locked. `bin/unlock` says so when it
+does not, and changes nothing. It only sends the keydisk to a host key already in the
+deploy directory's `.ansible/known_hosts` (`StrictHostKeyChecking=yes`); provisioning
+records it when `build_inner` first connects on 2222. A failed unlock (wrong image, unreadable identity)
 leaves `/etc/boot.conf` alone and the keydisk zeroed.
 
 ## Patches and upgrades
 
-`playbooks/patch.yml` runs `syspatch` on whichever layer is up. Patch the outer system
-while darcy is locked, before unlocking. It first waits for the kernel relink that rc(8)
+`patch` runs `syspatch` on whichever layer is up. Patch the outer system
+while the host is locked, before unlocking. It first waits for the kernel relink that rc(8)
 starts in the background after sshd, because a second relink running alongside it fails.
 
-`playbooks/upgrade-inner.yml` runs `sysupgrade -n` on the inner system, reboots into the
+`upgrade_inner` runs `sysupgrade -n` on the inner system, reboots into the
 outer system and unlocks with `bin/unlock --upgrade`. That writes a `boot.conf` with two
 lines: `boot sr0a:/bsd.upgrade`, which runs the upgrade, and `boot sr0a:/bsd`, which the
 loader falls through to once the installer has removed `/bsd.upgrade`. The outer system is
@@ -167,7 +212,7 @@ To repair the inner system from the outer one, write the keydisk with the admin 
 unlock key would reboot straight into the inner system), attach the volume, fix it, clear
 the keydisk and reboot:
 
-    age -d -i "$BASTION_AGE_IDENTITY" "$BASTION_KEYDISK_DIR/darcy-keydisk.age" |
+    age -d -i "$BASTION_AGE_IDENTITY" "$BASTION_KEYDISK_DIR/<host>-keydisk.age" |
       ssh -p 2222 root@<address> 'dd of=/dev/rsd0d obs=64k'
     # on the outer system
     bioctl -c C -k sd0d -l sd0e softraid0     # fsck and mount its partitions, repair
@@ -180,7 +225,10 @@ the keydisk and reboot:
     files/outer/unlock.sh       forced command on the outer system
     files/inner/keydisk-wipe.sh inner boot hook
     files/install/              build-inner.sh and the inner disklabel template
-    playbooks/                  build-miniroot, provision, outer-finalize, build-inner,
-                                enroll, patch, upgrade-inner
+    playbooks/                  build_miniroot, provision, outer_finalize, build_inner,
+                                enroll, patch, upgrade_inner
+    roles/settings/             defaults every playbook loads
+    galaxy.yml, meta/           collection metadata
+    inventory/lab.yml           the lab's inventory
     packer/, Vagrantfile        lab
     tests/                      see the table above

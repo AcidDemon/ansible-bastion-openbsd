@@ -7,22 +7,25 @@ obsd_mirror: "https://cdn.openbsd.org/pub/OpenBSD"
 outer_ssh_port: 2222
 inner_ssh_port: 22
 
-# YubiKey and offline backup identity, the same pair NixOS darcy encrypts
-# session recordings to.
-keydisk_age_recipients:
-  - age1yubikey1qtkly5zgk75f7fnwkvru2pcaxps2s6z9pxj4r2lygsr3cnm0wfazzr3rvvu
-  - age15njtfdg4mmgpz6gmwr8wxeecmu9unujpnz94exq55amw9rfzjqkqywjz2m
+# age recipients the keydisk file is encrypted to. Set them in the
+# inventory; enrollment refuses an empty list.
+keydisk_age_recipients: []
 
-# Inventory vars outrank ANSIBLE_SSH_ARGS from the controller's environment.
-# -F /dev/null keeps the controller's ssh_config out of every connection.
+# The deployment's own directory, the one holding the inventory: pinned host
+# keys and rendered scripts go to .ansible/ there, built images to .packer/.
+bastion_project_dir: "{{ inventory_dir | dirname }}"
+
+# Connection vars, so ANSIBLE_SSH_ARGS in the controller's environment cannot
+# drop them. -F /dev/null keeps the controller's ssh_config out of every
+# connection.
 bastion_ssh_args: >-
   -F /dev/null
-  -o UserKnownHostsFile={{ inventory_dir }}/../.ansible/known_hosts
+  -o UserKnownHostsFile={{ bastion_project_dir }}/.ansible/known_hosts
   -o StrictHostKeyChecking=accept-new
-# Only for outer-finalize's first connection to a fresh install on port 22.
+# Only for outer_finalize's first connection to a fresh install on port 22.
 bootstrap_ssh_args: >-
   -F /dev/null
-  -o UserKnownHostsFile={{ inventory_dir }}/../.ansible/known_hosts.bootstrap
+  -o UserKnownHostsFile={{ bastion_project_dir }}/.ansible/known_hosts.bootstrap
   -o StrictHostKeyChecking=accept-new
 ansible_ssh_common_args: "{{ bastion_ssh_args }}"
 

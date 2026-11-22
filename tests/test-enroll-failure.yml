@@ -5,6 +5,8 @@
 - name: Failed first unlock during enrollment
   hosts: lab-outer
   gather_facts: false
+  roles:
+    - settings
   vars:
     repo: "{{ playbook_dir | dirname }}"
     unlock_env:
@@ -27,7 +29,7 @@
 
     - name: Build the inner system
       ansible.builtin.command:
-        cmd: ansible-playbook playbooks/build-inner.yml -l {{ inventory_hostname }}
+        cmd: ansible-playbook playbooks/build_inner.yml -l {{ inventory_hostname }}
         chdir: "{{ repo }}"
       delegate_to: localhost
       changed_when: true

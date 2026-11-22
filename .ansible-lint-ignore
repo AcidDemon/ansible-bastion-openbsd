@@ -1,0 +1,1 @@
+roles/settings/defaults/main.yml var-naming[no-role-prefix]

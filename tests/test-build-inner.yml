@@ -2,6 +2,8 @@
 - name: Inner build script makes a keydisk-backed inner system on the scratch disk
   hosts: builder
   gather_facts: false
+  roles:
+    - settings
   become: true
   vars:
     disk: sd1

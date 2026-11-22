@@ -13,7 +13,8 @@ all:
       hosts:
         lab-outer:
           ansible_host: 192.168.57.20
-          ansible_port: "{{ outer_ssh_port }}"
+          # Plain numbers: ad-hoc ansible (bin/unlock) sees no role defaults.
+          ansible_port: 2222
           ansible_user: root
           ansible_ssh_private_key_file: .vagrant/lab_ed25519
           unlock_pubkey: "{{ lookup('file', inventory_dir ~ '/../.vagrant/lab_unlock_ed25519.pub') }}"
@@ -34,7 +35,7 @@ all:
       hosts:
         lab:
           ansible_host: 192.168.57.20
-          ansible_port: "{{ inner_ssh_port }}"
+          ansible_port: 22
           ansible_user: labadmin
           ansible_ssh_private_key_file: .vagrant/lab_ed25519
           ansible_become_method: doas

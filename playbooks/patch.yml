@@ -10,6 +10,8 @@
 - name: Patch the outer system
   hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
+  roles:
+    - settings
   ignore_unreachable: true
   tasks:
     - name: Apply binary patches
@@ -35,6 +37,8 @@
 - name: Patch the inner system
   hosts: "{{ target_host if target_host is defined else 'inner' }}"
   gather_facts: false
+  roles:
+    - settings
   ignore_unreachable: true
   become: true
   tasks:

@@ -4,8 +4,10 @@
 - name: Build the inner system
   hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
+  roles:
+    - settings
   vars:
-    rendered: "{{ playbook_dir }}/../.ansible/build-inner-run-{{ inventory_hostname }}.sh"
+    rendered: "{{ bastion_project_dir }}/.ansible/build-inner-run-{{ inventory_hostname }}.sh"
   tasks:
     - name: Build
       block:

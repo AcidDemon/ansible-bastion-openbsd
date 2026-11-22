@@ -2,6 +2,8 @@
 - name: Unit test for the outer unlock forced command
   hosts: builder
   gather_facts: false
+  roles:
+    - settings
   tasks:
     - name: Copy script and test
       ansible.builtin.copy:

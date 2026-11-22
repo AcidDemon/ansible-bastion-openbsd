@@ -1,11 +1,13 @@
 ---
-# Build .packer/<target_host>-miniroot80.img: the stock miniroot with an
+# Build <deployment>/.packer/<target_host>-miniroot80.img: the stock miniroot with an
 # autoinstall response file and the outer disklabel template in its ramdisk.
 # Run with -e target_host=<host>, where <host>-outer carries the install vars.
 - name: Build a per-host miniroot with an embedded autoinstall response file
   hosts: builder
   gather_facts: false
   become: true
+  roles:
+    - settings
   vars:
     v: "{{ hostvars[target_host ~ '-outer'] }}"
     image: "miniroot{{ obsd_short }}.img"
@@ -82,7 +84,7 @@
         - name: Fetch the image to the controller
           ansible.builtin.fetch:
             src: "{{ work.path }}/{{ image }}"
-            dest: "../.packer/{{ target_host }}-{{ image }}"
+            dest: "{{ bastion_project_dir }}/.packer/{{ target_host }}-{{ image }}"
             flat: true
 
       always:

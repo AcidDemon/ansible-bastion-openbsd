@@ -4,7 +4,16 @@
 - name: Finalize the outer system
   hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
+  roles:
+    - settings
   tasks:
+    - name: Make the deployment's state directory
+      ansible.builtin.file:
+        path: "{{ bastion_project_dir }}/.ansible"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+
     - name: Probe the outer port
       ansible.builtin.command: nc -z -w 5 {{ ansible_host }} {{ outer_ssh_port }}
       delegate_to: localhost
@@ -15,7 +24,7 @@
     - name: Render the finalize script
       ansible.builtin.template:
         src: outer-finalize.sh.j2
-        dest: "{{ playbook_dir }}/../.ansible/outer-finalize-{{ inventory_hostname }}.sh"
+        dest: "{{ bastion_project_dir }}/.ansible/outer-finalize-{{ inventory_hostname }}.sh"
         mode: "0600"
       delegate_to: localhost
 
@@ -24,7 +33,7 @@
     # known_hosts. Task vars, not set_fact: a set_fact outlives this play and
     # would send every later play in the same run to port 22.
     - name: Run the finalize script
-      ansible.builtin.script: "{{ playbook_dir }}/../.ansible/outer-finalize-{{ inventory_hostname }}.sh"
+      ansible.builtin.script: "{{ bastion_project_dir }}/.ansible/outer-finalize-{{ inventory_hostname }}.sh"
       vars:
         fresh: "{{ outer_probe.rc != 0 }}"
         ansible_port: "{{ 22 if fresh else outer_ssh_port }}"

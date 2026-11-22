@@ -2,6 +2,8 @@
 - name: Unit test for the inner keydisk wipe hook
   hosts: builder
   gather_facts: false
+  roles:
+    - settings
   become: true
   tasks:
     - name: Copy script and test

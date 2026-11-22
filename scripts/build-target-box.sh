@@ -11,7 +11,7 @@ work="$repo/.packer/box-target"
 box="$repo/.packer/target.box"
 
 [ -f "$img" ] || {
-	echo "no $img, run playbooks/build-miniroot.yml -e target_host=$host first" >&2
+	echo "no $img, run playbooks/build_miniroot.yml -e target_host=$host first" >&2
 	exit 1
 }
 

@@ -4,10 +4,10 @@
 # imported play reach the next, which separate runs never show.
 # Run with -e target_host=lab and the BASTION_* unlock variables.
 - name: Finalize the outer system
-  ansible.builtin.import_playbook: ../playbooks/outer-finalize.yml
+  ansible.builtin.import_playbook: ../playbooks/outer_finalize.yml
 
 - name: Build the inner system
-  ansible.builtin.import_playbook: ../playbooks/build-inner.yml
+  ansible.builtin.import_playbook: ../playbooks/build_inner.yml
 
 - name: Enroll the keydisk
   ansible.builtin.import_playbook: ../playbooks/enroll.yml
