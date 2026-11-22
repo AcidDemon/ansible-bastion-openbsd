@@ -31,6 +31,21 @@
         test -z "$(bioctl softraid0 2>/dev/null)" || { echo volume attached; exit 1; }
       changed_when: false
 
+    - name: Read root's authorized_keys
+      ansible.builtin.raw: cat /root/.ssh/authorized_keys
+      register: root_keys
+      changed_when: false
+
+    - name: Root takes the first admin key and the restricted unlock key, nothing else
+      vars:
+        lines: "{{ root_keys.stdout_lines | map('trim') | select | list }}"
+      ansible.builtin.assert:
+        that:
+          - lines | length == 2
+          - lines[0] == (admin_pubkey.splitlines() | first | trim)
+          - lines[1].startswith('command="/usr/local/sbin/unlock",restrict ')
+        fail_msg: "{{ lines }}"
+
     - name: Unlock key with a command of its own
       ansible.builtin.command: >-
         ssh {{ ssh_opts }} -p {{ outer_ssh_port }} -i {{ repo }}/.vagrant/lab_unlock_ed25519

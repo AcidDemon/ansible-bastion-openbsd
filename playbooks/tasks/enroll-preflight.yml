@@ -1,0 +1,24 @@
+---
+# Inputs: keydir, identity, keyfile. Runs before any disk is touched, from
+# provision.yml and enroll.yml.
+- name: Check the enrollment environment
+  ansible.builtin.assert:
+    that:
+      - keydir | length > 0
+      - identity | length > 0
+      - not ((keydir | realpath) ~ '/').startswith(((playbook_dir | dirname) | realpath) ~ '/')
+    fail_msg: set BASTION_KEYDISK_DIR (outside this repo) and BASTION_AGE_IDENTITY
+
+- name: Look for an existing keydisk file
+  ansible.builtin.stat:
+    path: "{{ keyfile }}"
+  delegate_to: localhost
+  register: existing_keyfile
+
+- name: Refuse to overwrite a keydisk file
+  ansible.builtin.fail:
+    msg: >-
+      keydisk file exists: {{ keyfile }}. It may be the only key to an
+      enrolled inner system; move it away yourself if this host was
+      reinstalled.
+  when: existing_keyfile.stat.exists

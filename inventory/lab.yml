@@ -23,7 +23,10 @@ all:
           admin_password_hash: '$2b$10$j.mGMEPRitszeN7wJF0tkeHhVUPJjvJwTH7rRkVvx.Z/xPBxHVp8e'
           keydisk_age_recipients:
             - "{{ lookup('pipe', 'age-keygen -y ' ~ inventory_dir ~ '/../.vagrant/lab-age.key') }}"
-          admin_pubkey: "{{ lookup('file', inventory_dir ~ '/../.vagrant/lab_ed25519.pub') }}"
+          # Two lines, like darcy's: only the first may reach the outer root.
+          admin_pubkey: |-
+            {{ lookup('file', inventory_dir ~ '/../.vagrant/lab_ed25519.pub') }}
+            {{ lookup('file', inventory_dir ~ '/../.vagrant/lab_extra_ed25519.pub') }}
           install_interfaces:
             - { name: vio0, ipv4: autoconf }
             - { name: vio1, ipv4: 192.168.57.20 }

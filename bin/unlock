@@ -45,10 +45,13 @@ timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null ||
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
+# The outer host key must already be known (build-inner and enroll connect on
+# the outer port first); the keydisk never goes to a host seen for the first
+# time.
 set +e
 age -d -i "$BASTION_AGE_IDENTITY" "$keyfile" |
-	ssh -F /dev/null -o UserKnownHostsFile="$repo/.ansible/known_hosts" \
-		-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes \
+	ssh -T -F /dev/null -o UserKnownHostsFile="$repo/.ansible/known_hosts" \
+		-o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
 		-p "$port" -i "$BASTION_UNLOCK_KEY" "root@$addr" ${mode:+"$mode"} 2>"$err"
 status=("${PIPESTATUS[@]}")
 set -e

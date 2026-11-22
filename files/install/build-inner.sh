@@ -174,7 +174,8 @@ ln -sf /usr/share/zoneinfo/UTC "$mnt/etc/localtime"
 mount_opts() {
 	case $1 in
 	/) echo rw ;;
-	/usr | /usr/local) echo rw,wxallowed,nodev ;;
+	/usr) echo rw,nodev ;;
+	/usr/local) echo rw,wxallowed,nodev ;;
 	/var/log/sessions) echo rw,nodev,nosuid,noexec ;;
 	*) echo rw,nodev,nosuid ;;
 	esac

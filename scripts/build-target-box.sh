@@ -34,3 +34,4 @@ vagrant box add --force --name bastion-target "$box"
 # A fresh install has fresh host keys.
 ssh-keygen -R 192.168.57.20 -f "$repo/.ansible/known_hosts" >/dev/null 2>&1 || true
 ssh-keygen -R '[192.168.57.20]:2222' -f "$repo/.ansible/known_hosts" >/dev/null 2>&1 || true
+ssh-keygen -R 192.168.57.20 -f "$repo/.ansible/known_hosts.bootstrap" >/dev/null 2>&1 || true

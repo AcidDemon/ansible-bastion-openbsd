@@ -1,0 +1,26 @@
+---
+- name: Enrollment preflight stops before anything touches a disk
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    existing_dir: "{{ lookup('ansible.builtin.pipe', 'mktemp -d') }}"
+    cases:
+      - { name: keydisk dir unset, keydir: "", identity: /x, host: h, pass: false }
+      - { name: identity unset, keydir: /nonexistent-dir, identity: "", host: h, pass: false }
+      - { name: keydisk dir inside the repo, keydir: "{{ repo }}/keys", identity: /x, host: h, pass: false }
+      - { name: keydisk file exists, keydir: "{{ existing_dir }}", identity: /x, host: taken, pass: false }
+      - { name: fresh host, keydir: "{{ existing_dir }}", identity: /x, host: fresh, pass: true }
+  tasks:
+    - name: Put a keydisk file in place for the taken host
+      ansible.builtin.copy:
+        content: "not a key\n"
+        dest: "{{ existing_dir }}/taken-keydisk.age"
+        mode: "0600"
+
+    - name: Run the preflight for each case
+      ansible.builtin.include_tasks: tasks/preflight-case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case

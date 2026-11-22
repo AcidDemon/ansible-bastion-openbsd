@@ -19,38 +19,24 @@
          else repo ~ '/' ~ ansible_ssh_private_key_file }}
     outer_ssh: >-
       ssh -F /dev/null -o UserKnownHostsFile={{ repo }}/.ansible/known_hosts
-      -o StrictHostKeyChecking=accept-new -o BatchMode=yes -p {{ ansible_port }}
+      -o StrictHostKeyChecking=yes -o BatchMode=yes -p {{ outer_ssh_port }}
       {{ ('-i ' ~ key_path) if ansible_ssh_private_key_file is defined else '' }}
       root@{{ ansible_host }}
   tasks:
-    - name: Check the environment
-      ansible.builtin.assert:
-        that:
-          - keydir | length > 0
-          - identity | length > 0
-          - not ((keydir | realpath) ~ '/').startswith((repo | realpath) ~ '/')
-        fail_msg: set BASTION_KEYDISK_DIR (outside this repo) and BASTION_AGE_IDENTITY
-
-    - name: Look for an existing keydisk file
-      ansible.builtin.stat:
-        path: "{{ keyfile }}"
-      delegate_to: localhost
-      register: existing
-
-    - name: Refuse to overwrite a keydisk file
-      ansible.builtin.fail:
-        msg: >-
-          keydisk file exists: {{ keyfile }}. It may be the only key to an
-          enrolled inner system; move it away yourself if this host was
-          reinstalled.
-      when: existing.stat.exists
+    - name: Preflight
+      ansible.builtin.include_tasks: tasks/enroll-preflight.yml
 
     - name: Hash the keydisk on the outer system
       ansible.builtin.raw: |
         b=$(disklabel {{ outer_disk }} | awk '/^bytes\/sector:/ {print $2}')
         s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
         [ -n "$b" ] && [ -n "$s" ] || { echo "no keydisk partition"; exit 1; }
+        # An enrolled host has a zeroed keydisk; enrolling that would replace
+        # the hash of the real key with the hash of zeros.
+        [ ! -e /etc/keydisk.sha256 ] || { echo "already enrolled: /etc/keydisk.sha256 exists"; exit 1; }
         h=$(dd if=/dev/r{{ outer_disk }}d bs="$b" count="$s" 2>/dev/null | sha256 -q)
+        z=$(dd if=/dev/zero bs="$b" count="$s" 2>/dev/null | sha256 -q)
+        [ "$h" != "$z" ] || { echo "already enrolled: the keydisk is zeroed"; exit 1; }
         echo "keydisk $h $((b * s)) $b $s"
       register: kd_raw
       changed_when: false
@@ -156,3 +142,14 @@
               enrolled, but the first unlock failed; the outer system was
               rebooted to drop the attached inner volume. Run bin/unlock {{ host }}
               by hand once the outer system is back.
+
+    - name: The inner system wiped the keydisk and reset the outer boot.conf
+      ansible.builtin.raw: |
+        test ! -e /outer/etc/boot.conf || { echo "outer boot.conf still there"; exit 1; }
+        s=$(disklabel {{ outer_disk }} | awk '$1 == "d:" {print $2}')
+        z=$(dd if=/dev/zero bs=512 count="$s" 2>/dev/null | sha256 -q)
+        k=$(dd if=/dev/r{{ outer_disk }}d bs=512 count="$s" 2>/dev/null | sha256 -q)
+        [ "$k" = "$z" ] || { echo "keydisk not zero"; exit 1; }
+      become: true
+      delegate_to: "{{ host }}"
+      changed_when: false

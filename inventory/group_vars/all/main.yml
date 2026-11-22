@@ -15,10 +15,16 @@ keydisk_age_recipients:
 
 # Inventory vars outrank ANSIBLE_SSH_ARGS from the controller's environment.
 # -F /dev/null keeps the controller's ssh_config out of every connection.
-ansible_ssh_common_args: >-
+bastion_ssh_args: >-
   -F /dev/null
-  -o UserKnownHostsFile=.ansible/known_hosts
+  -o UserKnownHostsFile={{ inventory_dir }}/../.ansible/known_hosts
   -o StrictHostKeyChecking=accept-new
+# Only for outer-finalize's first connection to a fresh install on port 22.
+bootstrap_ssh_args: >-
+  -F /dev/null
+  -o UserKnownHostsFile={{ inventory_dir }}/../.ansible/known_hosts.bootstrap
+  -o StrictHostKeyChecking=accept-new
+ansible_ssh_common_args: "{{ bastion_ssh_args }}"
 
 # Outer root holds the whole outer system: about 2.1 GB once the kernel
 # relink tree is unpacked (measured on 8.0), plus 600 MB of sets for

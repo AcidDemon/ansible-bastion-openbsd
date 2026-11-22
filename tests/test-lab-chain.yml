@@ -1,0 +1,13 @@
+---
+# provision.yml's tail in one ansible-playbook run against a fresh lab target
+# (outer installed, not finalized): finalize, build, enroll. Facts set in one
+# imported play reach the next, which separate runs never show.
+# Run with -e target_host=lab and the BASTION_* unlock variables.
+- name: Finalize the outer system
+  ansible.builtin.import_playbook: ../playbooks/outer-finalize.yml
+
+- name: Build the inner system
+  ansible.builtin.import_playbook: ../playbooks/build-inner.yml
+
+- name: Enroll the keydisk
+  ansible.builtin.import_playbook: ../playbooks/enroll.yml

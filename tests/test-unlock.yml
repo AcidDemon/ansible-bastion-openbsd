@@ -47,6 +47,57 @@
         {{ keydisk_is_zero }}
       changed_when: false
 
+    - name: Patch the outer system while it is up
+      ansible.builtin.command:
+        cmd: ansible-playbook playbooks/patch.yml -l {{ inventory_hostname }}
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Read the enrollment hash
+      ansible.builtin.raw: cat /etc/keydisk.sha256
+      register: enrolled_hash
+      changed_when: false
+
+    - name: Enroll a host that is already enrolled
+      ansible.builtin.shell: |
+        d=$(mktemp -d)
+        BASTION_KEYDISK_DIR=$d ansible-playbook playbooks/enroll.yml -l {{ inventory_hostname }}
+      args:
+        chdir: "{{ repo }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      register: reenroll_zero
+      failed_when: reenroll_zero.rc == 0 or 'already enrolled' not in reenroll_zero.stdout
+      changed_when: false
+
+    - name: Read the enrollment hash again
+      ansible.builtin.raw: cat /etc/keydisk.sha256
+      register: enrolled_hash_after
+      changed_when: false
+
+    - name: The enrollment hash did not change
+      ansible.builtin.assert:
+        that: enrolled_hash.stdout == enrolled_hash_after.stdout
+
+    - name: Unlock when the outer host key is not known
+      ansible.builtin.shell: |
+        set -o pipefail
+        cp -p .ansible/known_hosts .ansible/known_hosts.test-backup
+        ssh-keygen -R '[{{ ansible_host }}]:{{ outer_ssh_port }}' -f .ansible/known_hosts >/dev/null 2>&1
+        rc=0
+        bin/unlock lab 2>&1 || rc=$?
+        cp -p .ansible/known_hosts.test-backup .ansible/known_hosts
+        exit $rc
+      args:
+        chdir: "{{ repo }}"
+        executable: "{{ controller_bash }}"
+      environment: "{{ unlock_env }}"
+      delegate_to: localhost
+      register: unknown_key
+      failed_when: unknown_key.rc == 0 or 'Host key verification failed' not in unknown_key.stdout
+      changed_when: false
+
     - name: Unlock with an image that is not the keydisk
       ansible.builtin.shell: |
         set -o pipefail

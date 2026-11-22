@@ -122,6 +122,8 @@
               - f.clang == 'present'
               - f.root_pw == 'set'
               - f.kernel_sha == 'yes'
+              - f.usr_opts == 'rw,nodev'
+              - f.usrlocal_opts == 'rw,wxallowed,nodev'
             fail_msg: "{{ inspect.stdout_lines }}"
 
         - name: Label after good build

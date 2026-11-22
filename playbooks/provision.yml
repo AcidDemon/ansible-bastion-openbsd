@@ -44,6 +44,13 @@
         that: image_stat.stat.exists
         fail_msg: "build it first: ansible-playbook playbooks/build-miniroot.yml -e target_host={{ target_host }}"
 
+    - name: Enrollment preflight, before anything is wiped
+      ansible.builtin.include_tasks: tasks/enroll-preflight.yml
+      vars:
+        keydir: "{{ lookup('ansible.builtin.env', 'BASTION_KEYDISK_DIR') }}"
+        identity: "{{ lookup('ansible.builtin.env', 'BASTION_AGE_IDENTITY') }}"
+        keyfile: "{{ keydir }}/{{ target_host }}-keydisk.age"
+
     - name: Read the reference server
       hetzner.hcloud.server_info:
         name: "{{ v.hcloud_reference_server }}"
@@ -152,10 +159,11 @@
       failed_when: false
 
     - name: Forget host keys from earlier installs on this address
-      ansible.builtin.command: ssh-keygen -R {{ item }} -f {{ repo }}/.ansible/known_hosts
+      ansible.builtin.command: ssh-keygen -R {{ item.host }} -f {{ repo }}/.ansible/{{ item.file }}
       loop:
-        - "{{ ipv4 }}"
-        - "[{{ ipv4 }}]:{{ outer_ssh_port }}"
+        - { host: "{{ ipv4 }}", file: known_hosts }
+        - { host: "[{{ ipv4 }}]:{{ outer_ssh_port }}", file: known_hosts }
+        - { host: "{{ ipv4 }}", file: known_hosts.bootstrap }
       changed_when: true
       failed_when: false
 

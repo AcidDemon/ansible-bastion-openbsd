@@ -1,30 +1,16 @@
 ---
 # The outer system has no Python: everything happens in one rendered shell
-# script pushed with ansible.builtin.script. The first run reaches the
-# freshly installed sshd on port 22, later runs the outer port.
+# script pushed with ansible.builtin.script.
 - name: Finalize the outer system
   hosts: "{{ (target_host ~ '-outer') if target_host is defined else 'outer' }}"
   gather_facts: false
   tasks:
-    - name: Pick the port sshd listens on
-      block:
-        - name: Outer port answers
-          ansible.builtin.wait_for:
-            host: "{{ ansible_host }}"
-            port: "{{ outer_ssh_port }}"
-            timeout: 5
-          delegate_to: localhost
-      rescue:
-        # On a fresh install the outer sshd answers on 22, the port the inner
-        # system uses later with its own host key. Keep this one connection's
-        # host key out of the main known_hosts so the two never collide.
-        - name: Fresh install, use port 22
-          ansible.builtin.set_fact:
-            ansible_port: 22
-            ansible_ssh_common_args: >-
-              -F /dev/null
-              -o UserKnownHostsFile=.ansible/known_hosts.bootstrap
-              -o StrictHostKeyChecking=accept-new
+    - name: Probe the outer port
+      ansible.builtin.command: nc -z -w 5 {{ ansible_host }} {{ outer_ssh_port }}
+      delegate_to: localhost
+      register: outer_probe
+      changed_when: false
+      failed_when: false
 
     - name: Render the finalize script
       ansible.builtin.template:
@@ -33,6 +19,14 @@
         mode: "0600"
       delegate_to: localhost
 
+    # On a fresh install sshd still answers on 22, the port the inner system
+    # later uses with its own host key, so that one connection gets its own
+    # known_hosts. Task vars, not set_fact: a set_fact outlives this play and
+    # would send every later play in the same run to port 22.
     - name: Run the finalize script
       ansible.builtin.script: "{{ playbook_dir }}/../.ansible/outer-finalize-{{ inventory_hostname }}.sh"
+      vars:
+        fresh: "{{ outer_probe.rc != 0 }}"
+        ansible_port: "{{ 22 if fresh else outer_ssh_port }}"
+        ansible_ssh_common_args: "{{ bootstrap_ssh_args if fresh else bastion_ssh_args }}"
       changed_when: true

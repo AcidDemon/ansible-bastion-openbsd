@@ -14,7 +14,7 @@ YubiKey.
 
 | Partition | Holds |
 |---|---|
-| `sd0a` | outer system: stock sets, sshd on 2222, pf, the `unlock` forced command, no Python |
+| `sd0a` | outer system: stock sets, sshd on 2222 for root with the first `admin_pubkey` line and the `unlock` forced-command key, pf, no Python |
 | `sd0d` | keydisk, zeroed except while an unlock boots the inner system |
 | `sd0e` | CRYPTO chunk of the inner volume (`sr0` to the boot loader) with its own kernel |
 
@@ -75,15 +75,16 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 
 | Test | Needs | Checks |
 |---|---|---|
+| `tests/test-lab-chain.yml` | fresh target | `provision.yml`'s tail in one run: finalize, build, enroll |
 | `tests/test-unit-unlock.yml` | builder | `unlock` writes and verifies the keydisk, refuses wrong, short and unknown input |
 | `tests/test-unit-keydisk-wipe.yml` | builder | the wipe hook resets `boot.conf` before zeroing, keeps the keydisk if it cannot |
 | `tests/test-build-inner.yml` | builder | inner build, refusal on a second run, signature failure leaves the disk alone, reprovision makes a new key |
 | `tests/test-miniroot.yml` | builder | every response-file key is a question the installer asks |
 | `tests/test-outer.yml` | target, locked | no Python, no `comp`, pf on, unlock key only runs `unlock` |
 | `tests/test-enroll-failure.yml` | fresh target | a failed first unlock does not leave the inner volume attached |
-| `tests/test-unlock.yml` | enrolled target | cold boot, wrong image, wrong identity, unlocked host, reboot back to outer |
+| `tests/test-unlock.yml` | enrolled target | cold boot, outer `syspatch`, re-enrolling refused, unknown host key refused, wrong image, wrong identity, unlocked host, reboot back to outer |
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
-| `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml` | controller | provisioning guards |
+| `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards |
 
 `sh tests/lint.sh` runs yamllint, ansible-lint, shellcheck and a syntax check of every
 playbook.
@@ -103,14 +104,19 @@ with `admin_password_hash` (an `encrypt(1)` bcrypt hash) and encrypt it with sop
 (`sda`), writes the miniroot and reads it back, waits for the unattended install, then
 runs `outer-finalize.yml`, `build-inner.yml`, `enroll.yml` and `patch.yml` against darcy
 only. An existing server is reused, never deleted, but its disk is overwritten; that needs
-`-e wipe_confirm=darcy-outer`.
+`-e wipe_confirm=darcy-outer`. It refuses to start while `<host>-keydisk.age` exists in
+`BASTION_KEYDISK_DIR`: move the old file away yourself before reprovisioning, so a new
+enrollment can never sit next to a key you still need. Add `-K` for the inner `doas`
+password the final patch play needs.
 
 ## Unlocking
 
     bin/unlock darcy
 
 The outer system answers on port 2222 only while darcy is locked. `bin/unlock` says so
-when it does not, and changes nothing. A failed unlock (wrong image, unreadable identity)
+when it does not, and changes nothing. It only sends the keydisk to a host key already in
+`.ansible/known_hosts` (`StrictHostKeyChecking=yes`); provisioning records it when
+`build-inner.yml` first connects on 2222. A failed unlock (wrong image, unreadable identity)
 leaves `/etc/boot.conf` alone and the keydisk zeroed.
 
 ## Patches and upgrades

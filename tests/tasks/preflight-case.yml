@@ -1,0 +1,19 @@
+---
+- name: "Preflight: {{ case.name }}"
+  block:
+    - name: "Preflight: {{ case.name }}"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../playbooks/tasks/enroll-preflight.yml"
+      vars:
+        keydir: "{{ case.keydir }}"
+        identity: "{{ case.identity }}"
+        keyfile: "{{ case.keydir }}/{{ case.host }}-keydisk.age"
+
+    - name: "Preflight passed: {{ case.name }}"
+      ansible.builtin.assert:
+        that: case.pass
+        fail_msg: "preflight let {{ case.name }} through"
+  rescue:
+    - name: "Preflight stopped: {{ case.name }}"
+      ansible.builtin.assert:
+        that: not case.pass
+        fail_msg: "{{ case.name }}: {{ ansible_failed_result.msg | default('') }}"
