@@ -5,4 +5,4 @@ swap 1G
 /usr 4G
 /usr/local 2G-6G 10%
 /home 1G-2G 5%
-/var/log/sessions 2G-* 75%
+/var/log/ssh-sessions 2G-* 75%

@@ -1,0 +1,55 @@
+---
+# unbound on 127.0.0.1 and ::1, validating, in front of the fixed DNS
+# servers. Runs before inner_pf, whose ruleset lets only unbound query them.
+
+# What rc.d/unbound does on a first start, but unbound-checkconf wants the
+# file before that. Once inner_pf's ruleset is in, pf blocks unbound-anchor's
+# own lookups and it writes the built-in root key, which unbound keeps current
+# (RFC 5011) through the forwarders. Its exit code says nothing either way;
+# checkconf below fails if there is no key.
+- name: Root key
+  ansible.builtin.command: unbound-anchor -a /var/unbound/db/root.key
+  args:
+    creates: /var/unbound/db/root.key
+  failed_when: false
+
+- name: Configuration
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: /var/unbound/etc/unbound.conf
+    mode: "0644"
+    validate: unbound-checkconf %s
+  notify: Restart unbound
+
+- name: Run unbound
+  ansible.builtin.service:
+    name: unbound
+    enabled: true
+    state: started
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until unbound validates through the forwarders
+  ansible.builtin.command: dig +dnssec +time=5 +tries=1 @127.0.0.1 . SOA
+  register: unbound_check
+  until: unbound_check.stdout is search(';; flags:[^;]* ad[ ;]')
+  retries: 12
+  delay: 5
+  changed_when: false
+
+# resolvd would put the DHCP servers back in front of unbound.
+- name: Stop resolvd
+  ansible.builtin.service:
+    name: resolvd
+    enabled: false
+    state: stopped
+
+- name: Point resolv.conf at unbound
+  ansible.builtin.copy:
+    content: |
+      # Managed by acidnetworks.bastion_openbsd, role unbound.
+      nameserver 127.0.0.1
+      lookup file bind
+    dest: /etc/resolv.conf
+    mode: "0644"

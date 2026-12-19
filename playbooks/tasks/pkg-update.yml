@@ -1,0 +1,25 @@
+---
+# pkg_add -u on the inner system, raw because right after a release upgrade
+# the old Python may not run. Packages built by build_tang are not on the
+# mirror: pkg_add says it found no updates for them and exits 1, which is not
+# a failure here. Anything else it prints on a non-zero exit is. raw runs it
+# on a tty, where pkg_add without -I would stop to ask.
+- name: Update packages
+  ansible.builtin.raw: pkg_add -Iux
+  register: pkg_update
+  changed_when: pkg_update.stdout is search('->')
+  failed_when: >-
+    pkg_update.rc != 0 and
+    pkg_update.stdout_lines | map('trim') | select
+    | reject('match', "(quirks-[^ ]+ signed on |Couldn't find updates for )") | list | length > 0
+
+# A running daemon keeps its old binary until it restarts.
+- name: Restart the daemons that come from packages
+  ansible.builtin.raw: |
+    for s in $(rcctl ls started); do
+      if pkg_info -qE "/etc/rc.d/$s" >/dev/null 2>&1; then
+        rcctl restart "$s"
+      fi
+    done
+  when: pkg_update.stdout is search('->')
+  changed_when: true

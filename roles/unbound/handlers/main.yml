@@ -1,0 +1,6 @@
+---
+# A reload cannot change the interfaces it listens on.
+- name: Restart unbound
+  ansible.builtin.service:
+    name: unbound
+    state: restarted

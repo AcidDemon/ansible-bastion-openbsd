@@ -1,0 +1,33 @@
+---
+# Systems built before the recordings partition moved to /var/log/ssh-sessions
+# (where katagrapho writes) mount it on /var/log/sessions. Move the mount:
+# fstab, unmount, rename the mount point, mount again. Refuses while anything
+# has a file open there. Safe to repeat, also after it stopped part-way.
+- name: Move the recordings partition to /var/log/ssh-sessions
+  ansible.builtin.raw: |
+    set -eu
+    old=/var/log/sessions new=/var/log/ssh-sessions
+    if grep -q "[[:space:]]$old[[:space:]]" /etc/fstab; then
+      if mount | grep -q " on $old "; then
+        if [ "$(fstat -f "$old" | wc -l)" -gt 1 ]; then
+          echo "$old is busy:"
+          fstat -f "$old"
+          exit 1
+        fi
+        umount "$old"
+      fi
+      if [ -d "$old" ]; then
+        if [ -d "$new" ]; then
+          rmdir "$new" || { echo "$new exists and is not empty"; exit 1; }
+        fi
+        mv "$old" "$new"
+      fi
+      sed -i "s,[[:space:]]$old[[:space:]], $new ," /etc/fstab
+      echo moved
+    fi
+    if grep -q "[[:space:]]$new[[:space:]]" /etc/fstab && ! mount | grep -q " on $new "; then
+      mount "$new"
+      echo mounted
+    fi
+  register: sessions_mount
+  changed_when: sessions_mount.stdout is search('moved|mounted')

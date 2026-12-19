@@ -1,9 +1,9 @@
 ---
 # Binary patches for whichever layer is up: the outer system while the host
-# is locked, the inner system once it is unlocked. The other layer is not
-# running and is skipped with a line that says so. syspatch exits 2 when
-# there was nothing to install, and asks to be run again after patching
-# itself.
+# is locked, the inner system and its packages once it is unlocked. The other
+# layer is not running and is skipped with a line that says so. syspatch
+# exits 2 when there was nothing to install, and asks to be run again after
+# patching itself.
 # rc(8) starts reorder_kernel in the background after sshd is already up;
 # a syspatch relink running alongside it breaks both. Wait until this boot's
 # relink is done (log newer than boot time, no reorder_kernel running).
@@ -118,3 +118,6 @@
       register: patched
       changed_when: patched.rc == 0
       failed_when: patched.rc not in [0, 2]
+
+    - name: Packages
+      ansible.builtin.import_tasks: tasks/pkg-update.yml

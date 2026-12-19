@@ -1,0 +1,8 @@
+---
+# unbound validates DNSSEC and forwards to the servers inner_pf lets DNS out
+# to. Names under unbound_tailnet_domains (the tailnet's MagicDNS suffix) and
+# the tailnet's reverse zones go only to unbound_magicdns, unvalidated: while
+# MagicDNS does not answer they fail instead of leaving the host.
+unbound_forwarders: "{{ inner_pf_dns_servers }}"
+unbound_tailnet_domains: []
+unbound_magicdns: "{{ inner_pf_magicdns }}"

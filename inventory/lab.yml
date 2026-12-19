@@ -47,5 +47,13 @@ all:
           inner_pf_stun_destinations: [192.168.57.1]
           inner_pf_icmp_destinations: [1.1.1.1, "2620:fe::fe"]
           inner_pf_tailnet_tcp: [7654]
+          # The controller: no rate limit, no sshd penalties.
+          inner_pf_trusted: [192.168.57.1]
+          # deploy does not exist in the lab and gets no principals file.
+          sshd_principals: {labadmin: [lab-admin], deploy: [deploy]}
+          # A signed parent zone, like a real tailnet's MagicDNS suffix.
+          unbound_tailnet_domains: [tail.example.org]
+          # test-dns's stand-in for MagicDNS, on lo0
+          unbound_magicdns: ["fd00:53::53"]
           # where bin/unlock and the tests find the lab's keydisk and keys
           lab_domain: ansible-bastion-openbsd_target

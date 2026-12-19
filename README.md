@@ -89,7 +89,9 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `tests/test-enroll-failure.yml` | fresh target | a failed first unlock does not leave the inner volume attached |
 | `tests/test-unlock.yml` | enrolled target | cold boot, outer `syspatch`, re-enrolling refused, unknown host key refused, wrong image, wrong identity, unlocked host, reboot back to outer |
 | `tests/test-upgrade.yml` | unlocked target | forced `sysupgrade` through `unlock --upgrade`, then `syspatch` |
-| `tests/test-inner.yml` | unlocked target | inner pf lets SSH in and only the allowlist out, DNS stays fixed, a ruleset that locks SSH out is rolled back, a saved Tailscale state is written once |
+| `tests/test-inner.yml` | builder, unlocked target | the recordings partition moves from `/var/log/sessions`, not while busy; inner pf lets SSH in and only the allowlist out, drops public pings, keeps trusted sources out of `<bruteforce>` while an untrusted one lands there and expires, a ruleset that locks SSH out is rolled back; sndiod off, idle shells time out; a saved Tailscale state is written once |
+| `tests/test-sshd.yml` | unlocked target | the hardened settings are in effect, a certificate from a throwaway CA logs in only with the user's principal, stale principals files go, ProxyJump works, a configuration that locks the admin out is rolled back, a second run changes nothing |
+| `tests/test-dns.yml` | unlocked target | from a resolv.conf tailscaled owns and no root key: resolv.conf on unbound, tailscaled with `--accept-dns=false`, the built-in root key, answers validate and a bad signature is SERVFAIL, only unbound reaches the DNS servers and MagicDNS only on the tailnet interface; a stand-in for MagicDNS on `unbound_magicdns` answers the tailnet's names and reverse names, and with it gone they are SERVFAIL and none shows up on the egress interface |
 | `tests/test-step-ca.yml` | unlocked target | step-ca with a throwaway CA: runs, secrets `_step-ca`-only, `/health` over pf's public port, `/ssh/roots` serves the SSH key, a second run changes nothing |
 | `tests/test-tang.yml` | builder, unlocked target | `build_tang` packages install, `tangd` runs as `_tang` on 0400 keys, the advertisement is signed by the given key, a key exchange matches `jose`, 7654 is closed outside the tailnet, a second run changes nothing |
 | `tests/test-wipe-guard.yml`, `tests/test-rescue-disk-check.yml`, `tests/test-enroll-preflight.yml` | controller | provisioning guards, enrollment preflight |
@@ -181,36 +183,105 @@ share one YubiKey: they cannot use it at the same time.
 `patch` runs `syspatch` on whichever layer is up. Patch the outer system
 while the host is locked, before unlocking. It first waits for the kernel relink that rc(8)
 starts in the background after sshd, because a second relink running alongside it fails.
+On the inner system it then runs `pkg_add -u` and restarts the running daemons that come
+from packages. `build_tang`'s packages are not on the mirror; that `pkg_add` finds no
+updates for them is not an error.
 
 `upgrade_inner` runs `sysupgrade -n` on the inner system, reboots into the
 outer system and unlocks with `bin/unlock --upgrade`. That writes a `boot.conf` with two
 lines: `boot sr0a:/bsd.upgrade`, which runs the upgrade, and `boot sr0a:/bsd`, which the
-loader falls through to once the installer has removed `/bsd.upgrade`. The outer system is
-upgraded with a plain `sysupgrade` while it is up.
+loader falls through to once the installer has removed `/bsd.upgrade`. Back up, it runs
+`pkg_add -u` for the new release; build `build_tang`'s packages again for it. The outer
+system is upgraded with a plain `sysupgrade` while it is up.
 
-## Inner system network
+## Inner system
 
     ansible-playbook acidnetworks.bastion_openbsd.inner -e target_host=<host> -K
 
-Run it while the host is unlocked. Role `inner_pf` writes the inner system's pf ruleset
-and fixes DNS on the servers it allows; role `tailscale` installs Tailscale and starts it.
+Run it while the host is unlocked. In order: the recordings partition moves to
+`/var/log/ssh-sessions` if the system still has it on `/var/log/sessions`, as builds
+before that change did; role `unbound` makes unbound(8) the resolver; role `inner_pf`
+writes the pf ruleset; role `sshd` writes `sshd_config`; role `inner_hardening` switches
+sndiod off and sets idle shell timeouts; role `tailscale` installs Tailscale and starts it.
 
-pf lets in the TCP ports in `inner_pf_public_tcp` (default 22, rate-limited like the
-outer system's SSH port), `inner_pf_tailnet_tcp` from the tailnet only, Tailscale's UDP
-port and ICMP. Out it lets only DHCP, IPv6 neighbour discovery, DNS to
-`inner_pf_dns_servers` and MagicDNS, NTP, HTTPS, Tailscale's UDP port, SSH to
+The partition move edits fstab, unmounts, renames the mount point and mounts again. It
+refuses while any file on the partition is open (`fstat -f /var/log/sessions` says which).
+
+### DNS
+
+unbound listens on 127.0.0.1 and ::1 for the host alone, validates DNSSEC and forwards
+to `unbound_forwarders` (`inner_pf_dns_servers`) on port 53. resolvd(8) is off and
+`/etc/resolv.conf` names only 127.0.0.1; role `tailscale` sets `--accept-dns=false`, so
+tailscaled leaves it alone. Names under `unbound_tailnet_domains` (the tailnet's MagicDNS
+suffix) and the tailnet's reverse zones (100.64.0.0/10, fd7a:115c:a1e0::/48) go only to
+`unbound_magicdns` (`inner_pf_magicdns`, MagicDNS, which tailscaled routes into the
+tailnet), unsigned answers accepted. While MagicDNS is unreachable (tailscaled down) they
+are SERVFAIL, never sent to the forwarders; while it is reachable but does not answer
+(tailscaled hung) lookups time out, and they work again as soon as it answers. Public
+names may not answer with private, shared (100.64.0.0/10), link-local or ULA addresses
+(DNS rebinding); the tailnet's domains may. There is no remote control.
+
+Where `/var/unbound/db/root.key` is missing the role writes unbound-anchor's built-in root
+key, which unbound keeps current through the forwarders (RFC 5011). DNS over TLS to the
+forwarders would need `forward-tls-upstream: yes`, forwarders as `<address>@853#<name>`
+and port 853 instead of 53 in inner_pf; it is not set up.
+
+### pf
+
+pf lets in the TCP ports in `inner_pf_public_tcp` (default 22), `inner_pf_tailnet_tcp`
+from the tailnet only, and Tailscale's UDP port. A source that opens public ports faster
+than `inner_pf_conn_rate` lands in `<bruteforce>`; an hourly cron job deletes entries
+older than `inner_pf_bruteforce_expire` (one day). The tailnet and `inner_pf_trusted`
+(admin addresses) pass before that check and never land there. Tailnet passes, pings
+included, are bound to `inner_pf_tailnet_if` (`tun`, tailscaled's interface group); other
+pings are dropped without an answer. Packets that fail the unicast reverse path check
+(`urpf-failed`) are blocked.
+
+Out it lets only DHCP, IPv6 neighbour discovery, DNS from unbound (`_unbound`) to
+`inner_pf_dns_servers` and, on `inner_pf_tailnet_if`, to MagicDNS, NTP, HTTPS, Tailscale's
+UDP port, SSH to
 `inner_pf_ssh_destinations`, STUN to `inner_pf_stun_destinations` and ping to
-`inner_pf_icmp_destinations`; blocked packets go to pflog. `resolvd` is switched off and
-`/etc/resolv.conf` lists the first three DNS servers.
+`inner_pf_icmp_destinations`; blocked packets go to pflog.
 
 A changed ruleset is loaded with the old one queued to come back after
 `inner_pf_rollback_seconds` (90). It is kept only once a new connection to the SSH port
 Ansible uses gets through; otherwise the run stops and the old ruleset returns by itself.
 
+### sshd
+
+Role `sshd` owns `/etc/ssh/sshd_config` (build-inner.sh only writes a first one): public
+keys only, no root, ML-KEM/sntrup/curve25519 key exchange, chacha20-poly1305 and
+AES-256-GCM, ETM SHA-2 MACs, ed25519 and RSA-SHA2 host keys, `MaxAuthTries 3`,
+`MaxSessions 3`, `LoginGraceTime 60`, `ClientAliveInterval 300` with `ClientAliveCountMax
+2`, `LogLevel VERBOSE` (it logs which key or certificate logged in). TCP and agent
+forwarding stay on for ProxyJump, `GatewayPorts clientspecified`, no stream-local or X11
+forwarding. OpenSSH's per-source penalties stay at their defaults, with
+`sshd_penalty_exempt` (the tailnet and `inner_pf_trusted`) exempt.
+
+`sshd_allow_users` (default: the user Ansible logs in as) and `sshd_allow_groups` decide
+who may log in; a user has to match both when both are set. With
+`sshd_trusted_user_ca_keys` (the SSH CA's public key) sshd accepts user certificates that
+carry one of the user's principals from `sshd_principals`, e.g. `{admin: [admin,
+deploy]}`; users missing on the host are skipped, and principals files for users not in
+the mapping are removed.
+
+A new `sshd_config` has to pass `sshd -t`, then sshd reloads with the old file queued to
+come back after `sshd_rollback_seconds` (90). It is kept only once a fresh SSH login as
+Ansible's user works.
+
+### Hardening
+
+sndiod is switched off; smtpd stays for daily(8) and security(8) mail. `/etc/profile`
+sets `TMOUT` for login shells: 900 seconds for users, 300 for root, read-only there.
+
+### Tailscale
+
 `tailscale_state`, a saved `tailscaled.state` (from SOPS, say), is written to
 `/var/db/tailscale` only where there is no state yet, so a rebuilt host comes back as the
 same node with the same address. With `tailscale_expected_ipv4` set the run checks that
-address and says what to do when the node needs a new login.
+address and says what to do when the node needs a new login. The role sets
+`--accept-dns=false`, which stays in the state; a resolv.conf tailscaled wrote before
+that is put back.
 
 ## Certificate authority
 
@@ -301,7 +372,10 @@ the keydisk and reboot:
     playbooks/                  build_miniroot, provision, outer_finalize, build_inner,
                                 enroll, patch, upgrade_inner, inner, build_tang
     roles/settings/             defaults every playbook loads
-    roles/inner_pf/             inner pf ruleset, fixed DNS, rollback guard
+    roles/unbound/              unbound as the validating resolver, MagicDNS for the tailnet
+    roles/inner_pf/             inner pf ruleset, rollback guard
+    roles/sshd/                 sshd_config, SSH CA trust, rollback guard
+    roles/inner_hardening/      sndiod off, idle shell timeouts
     roles/tailscale/            Tailscale with an optional saved state
     roles/step_ca/              step-ca with an SSH CA and an OIDC provisioner
     roles/tang/                 Tang from build_tang's packages, keys from the inventory

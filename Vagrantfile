@@ -11,8 +11,9 @@ Vagrant.configure("2") do |config|
     b.vm.hostname = "builder"
     b.vm.network "private_network", ip: "192.168.57.10"
     b.vm.provider "libvirt" do |lv|
-      lv.cpus = 2
-      lv.memory = 2048
+      # Rust builds of the recording tools want more than the defaults.
+      lv.cpus = Integer(ENV.fetch("BUILDER_CPUS", "2"))
+      lv.memory = Integer(ENV.fetch("BUILDER_MEMORY", "2048"))
       # sd1: scratch disk for build-inner tests
       lv.storage :file, size: "20G", bus: "virtio"
     end

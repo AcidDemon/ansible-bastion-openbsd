@@ -1,0 +1,68 @@
+# Managed by acidnetworks.bastion_openbsd, role unbound. The next inner.yml
+# run replaces local changes.
+{% set reverse = [] %}
+{% if unbound_tailnet_domains %}
+{%   set reverse = range(64, 128) | map('string') | map('regex_replace', '$', '.100.in-addr.arpa') | list
+       + ['0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa'] %}
+{% endif %}
+server:
+	interface: 127.0.0.1
+	interface: ::1
+	access-control: 0.0.0.0/0 refuse
+	access-control: 127.0.0.0/8 allow
+	access-control: ::0/0 refuse
+	access-control: ::1 allow
+
+	hide-identity: yes
+	hide-version: yes
+	qname-minimisation: yes
+
+	auto-trust-anchor-file: "/var/unbound/db/root.key"
+	val-log-level: 2
+	aggressive-nsec: yes
+
+	# Public names may not answer with these (DNS rebinding); the tailnet's
+	# own names may.
+	private-address: 10.0.0.0/8
+	private-address: 100.64.0.0/10
+	private-address: 169.254.0.0/16
+	private-address: 172.16.0.0/12
+	private-address: 192.168.0.0/16
+	private-address: fd00::/8
+	private-address: fe80::/10
+	private-address: ::ffff:0:0/96
+{% for domain in unbound_tailnet_domains %}
+	private-domain: "{{ domain }}"
+{% endfor %}
+{% if unbound_tailnet_domains %}
+
+	# MagicDNS answers unsigned. The reverse zones are ones unbound answers
+	# NXDOMAIN for itself unless made transparent.
+{% endif %}
+{% for zone in unbound_tailnet_domains + reverse %}
+	domain-insecure: "{{ zone }}"
+{% endfor %}
+{% for zone in reverse %}
+	local-zone: "{{ zone }}." transparent
+{% endfor %}
+
+remote-control:
+	control-enable: no
+
+forward-zone:
+	name: "."
+{% for addr in unbound_forwarders %}
+	forward-addr: {{ addr }}
+{% endfor %}
+{% if unbound_tailnet_domains %}
+
+# MagicDNS alone; no fallback to the forwarders.
+{% endif %}
+{% for zone in unbound_tailnet_domains + reverse %}
+forward-zone:
+	name: "{{ zone }}"
+	forward-first: no
+{% for addr in unbound_magicdns %}
+	forward-addr: {{ addr }}
+{% endfor %}
+{% endfor %}

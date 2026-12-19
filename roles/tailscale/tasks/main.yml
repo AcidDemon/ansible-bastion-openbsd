@@ -32,6 +32,21 @@
     enabled: true
     state: started
 
+- name: Read tailscaled's preferences
+  ansible.builtin.command: tailscale debug prefs
+  register: tailscale_prefs
+  changed_when: false
+  retries: 6
+  delay: 2
+  until: tailscale_prefs.rc == 0
+
+# resolv.conf is role unbound's, which asks MagicDNS for the tailnet's names
+# only. Kept in the state; a resolv.conf tailscaled wrote meanwhile is put back.
+- name: Keep tailscaled off resolv.conf
+  ansible.builtin.command: tailscale set --accept-dns=false
+  when: (tailscale_prefs.stdout | from_json).CorpDNS
+  changed_when: true
+
 - name: Read the tailnet address
   ansible.builtin.command: tailscale ip -4
   register: tailscale_ip
@@ -50,5 +65,5 @@
       {{ tailscale_expected_ipv4 }}. If `doas tailscale status` says the node needs a
       login, the saved state is older than the node key: create a pre-auth key on the
       control server and run `doas tailscale up --login-server=<control URL>
-      --auth-key=<key>`.
+      --auth-key=<key> --accept-dns=false`.
   when: tailscale_expected_ipv4 is defined

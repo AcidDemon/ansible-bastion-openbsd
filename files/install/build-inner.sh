@@ -176,7 +176,7 @@ mount_opts() {
 	/) echo rw ;;
 	/usr) echo rw,nodev ;;
 	/usr/local) echo rw,wxallowed,nodev ;;
-	/var/log/sessions) echo rw,nodev,nosuid,noexec ;;
+	/var/log/ssh-sessions) echo rw,nodev,nosuid,noexec ;;
 	*) echo rw,nodev,nosuid ;;
 	esac
 }

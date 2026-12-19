@@ -1,16 +1,23 @@
 ---
 # TCP ports open to everyone, rate-limited like the outer system's SSH port:
-# a source over the rate lands in <bruteforce>.
+# a source over the rate lands in <bruteforce> until it has been there for
+# inner_pf_bruteforce_expire seconds (checked hourly).
 inner_pf_public_tcp: [22]
 inner_pf_conn_rate: "{{ outer_pf_conn_rate }}"
-# Extra TCP ports open only to the tailnet.
+inner_pf_bruteforce_expire: 86400
+# Admin addresses that reach the public ports without the rate limit and are
+# never put in <bruteforce>. The tailnet always is.
+inner_pf_trusted: []
+# The tailnet, and the interface (group) tailscaled's traffic comes in on.
+# Tailnet-only passes are bound to it.
 inner_pf_tailnet: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+inner_pf_tailnet_if: tun
+# Extra TCP ports open only to the tailnet.
 inner_pf_tailnet_tcp: []
 inner_pf_tailscale_port: 41641
 
-# Egress allowlist. DNS goes only to these servers, which also become
-# /etc/resolv.conf (OpenBSD reads the first three); MagicDNS is added for
-# tailscaled.
+# Egress allowlist. DNS goes only to these servers, which unbound forwards
+# to, and to MagicDNS over the tailnet for the tailnet's names.
 inner_pf_dns_servers: [1.1.1.1, 9.9.9.9, "2606:4700:4700::1111", "2620:fe::fe"]
 inner_pf_magicdns: [100.100.100.100, "fd7a:115c:a1e0::53"]
 inner_pf_ssh_destinations: []

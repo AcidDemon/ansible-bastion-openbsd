@@ -1,0 +1,19 @@
+---
+# Who may log in. A user has to match both lists when both are set; at least
+# one has to be set.
+sshd_allow_users: ["{{ ansible_user }}"]
+sshd_allow_groups: []
+
+# SSH CA public keys (one per line) that sign user certificates, and the
+# principals a certificate needs per user, e.g. {admin: [admin, deploy]}.
+# Users that do not exist on the host are left out.
+sshd_trusted_user_ca_keys: ""
+sshd_principals: {}
+
+# Sources sshd never penalizes for failed or abandoned logins
+# (PerSourcePenaltyExemptList): the ones inner_pf trusts.
+sshd_penalty_exempt: "{{ inner_pf_trusted + inner_pf_tailnet }}"
+
+# A new sshd_config that locks SSH out is replaced by the old one after this
+# long.
+sshd_rollback_seconds: 90

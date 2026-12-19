@@ -1,0 +1,151 @@
+---
+# sshd on the unlocked lab target with a throwaway SSH CA made here: the
+# hardened settings are in effect, a certificate with the user's principal
+# logs in and one without it does not, users missing on the host get no
+# principals file and stale ones go, ProxyJump works, a configuration that
+# would lock the admin out is rolled back, and a second run changes nothing.
+- name: Throwaway SSH CA and keys
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Work directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: ca_dir
+
+    - name: CA, a user key with the admin's principal and one with another
+      ansible.builtin.shell: |
+        set -eu
+        cd {{ ca_dir.path | quote }}
+        ssh-keygen -q -t ed25519 -N '' -C lab-user-ca -f ca
+        ssh-keygen -q -t ed25519 -N '' -f good
+        ssh-keygen -q -t ed25519 -N '' -f other
+        ssh-keygen -q -s ca -I good -n lab-admin -V -5m:+1h good.pub
+        ssh-keygen -q -s ca -I other -n someone-else -V -5m:+1h other.pub
+      changed_when: true
+
+    - name: Variables for inner.yml
+      ansible.builtin.copy:
+        dest: "{{ ca_dir.path }}/vars.json"
+        mode: "0600"
+        content: "{{ {'sshd_trusted_user_ca_keys': ca_pub} | to_json }}"
+      vars:
+        ca_pub: "{{ lookup('ansible.builtin.file', ca_dir.path ~ '/ca.pub') }}"
+
+- name: Role sshd on the lab target
+  hosts: lab
+  gather_facts: false
+  roles:
+    - settings
+  vars:
+    repo: "{{ playbook_dir | dirname }}"
+    ca: "{{ hostvars.localhost.ca_dir.path }}"
+    inner_run: ansible-playbook playbooks/inner.yml -l {{ inventory_hostname }} -e @{{ ca }}/vars.json
+    login: >-
+      ssh -F /dev/null -o UserKnownHostsFile={{ bastion_project_dir }}/.ansible/known_hosts
+      -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o ControlPath=none
+      -p {{ ansible_port }}
+  tasks:
+    - name: A principals file for a user sshd_principals does not name
+      ansible.builtin.raw: mkdir -p /etc/ssh/auth_principals && echo lab-admin >/etc/ssh/auth_principals/root
+      become: true
+      changed_when: true
+
+    - name: Run inner.yml with the CA
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: The settings are in effect, principals only for users that exist
+      ansible.builtin.raw: |
+        t=$(sshd -T)
+        for want in \
+          'kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256' \
+          'ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com' \
+          'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' \
+          'maxauthtries 3' 'maxsessions 3' 'logingracetime 60' 'maxstartups 10:30:100' \
+          'clientaliveinterval 300' 'clientalivecountmax 2' 'x11forwarding no' \
+          'allowstreamlocalforwarding no' 'allowtcpforwarding yes' 'allowagentforwarding yes' \
+          'gatewayports clientspecified' 'permitrootlogin no' 'passwordauthentication no' \
+          'kbdinteractiveauthentication no' 'allowusers labadmin' \
+          'persourcepenaltyexemptlist 192.168.57.1,100.64.0.0/10,fd7a:115c:a1e0::/48' \
+          'trustedusercakeys /etc/ssh/trusted_user_ca_keys.pub' \
+          'authorizedprincipalsfile /etc/ssh/auth_principals/%u'; do
+          printf '%s\n' "$t" | grep -qix "$want" || { echo "missing: $want"; exit 1; }
+        done
+        [ "$(cat /etc/ssh/auth_principals/labadmin)" = lab-admin ] || { echo "labadmin principals"; exit 1; }
+        [ "$(ls /etc/ssh/auth_principals)" = labadmin ] ||
+          { echo "other principals files: $(ls /etc/ssh/auth_principals)"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: A certificate with the admin's principal logs in
+      ansible.builtin.command: "{{ login }} -i {{ ca }}/good {{ ansible_user }}@{{ ansible_host }} true"
+      delegate_to: localhost
+      changed_when: false
+
+    - name: One without it does not
+      ansible.builtin.command: "{{ login }} -i {{ ca }}/other {{ ansible_user }}@{{ ansible_host }} true"
+      delegate_to: localhost
+      register: other
+      changed_when: false
+      failed_when: other.rc == 0
+
+    # The next host's banner comes back through the jump; timeout ends the
+    # wait for the rest of a handshake that never starts.
+    - name: ProxyJump reaches the next host
+      ansible.builtin.shell: >-
+        timeout 10 {{ login }} -i {{ ca }}/good -W 127.0.0.1:{{ ansible_port }}
+        {{ ansible_user }}@{{ ansible_host }} </dev/null || true
+      delegate_to: localhost
+      register: jump
+      changed_when: false
+      failed_when: not jump.stdout.startswith('SSH-2.0-')
+
+    - name: Checksum of the kept configuration
+      ansible.builtin.raw: sha256 -q /etc/ssh/sshd_config
+      become: true
+      register: kept
+      changed_when: false
+
+    - name: Run inner.yml with a configuration that shuts the admin out
+      ansible.builtin.command:
+        cmd: "{{ inner_run }} -e '{\"sshd_allow_users\": [\"nobody\"]}'"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: lockout
+      changed_when: true
+      failed_when: lockout.rc == 0 or 'rolled back' not in lockout.stdout
+
+    - name: Logins work again after the rollback
+      ansible.builtin.command: "{{ login }} -i {{ ca }}/good {{ ansible_user }}@{{ ansible_host }} true"
+      delegate_to: localhost
+      register: back
+      until: back.rc == 0
+      retries: 24
+      delay: 5
+      changed_when: false
+
+    - name: The configuration on disk is the kept one
+      ansible.builtin.raw: sha256 -q /etc/ssh/sshd_config
+      become: true
+      register: after
+      changed_when: false
+      failed_when: after.stdout | trim != kept.stdout | trim
+
+    - name: A second run changes nothing
+      ansible.builtin.command:
+        cmd: "{{ inner_run }}"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: again
+      changed_when: false
+      failed_when: again.rc != 0 or not (again.stdout is search('lab\\s*:.*changed=0'))
+
+    - name: Drop the throwaway CA
+      ansible.builtin.file:
+        path: "{{ ca }}"
+        state: absent
+      delegate_to: localhost

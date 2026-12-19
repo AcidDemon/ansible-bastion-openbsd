@@ -59,3 +59,9 @@
         [ "$k" = "$z" ] || { echo "keydisk not zero"; exit 1; }
       become: true
       changed_when: false
+
+    # Packages for the new release. build_tang's have to be built again for
+    # it; pkg_add leaves them as they are.
+    - name: Packages
+      ansible.builtin.import_tasks: tasks/pkg-update.yml
+      become: true

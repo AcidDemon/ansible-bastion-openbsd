@@ -1,0 +1,48 @@
+# Managed by acidnetworks.bastion_openbsd, role sshd. The next inner.yml run
+# replaces local changes.
+Port {{ inner_ssh_port }}
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+# Logs the key or certificate each login used.
+LogLevel VERBOSE
+
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,sk-ssh-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+PubkeyAcceptedAlgorithms ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,sk-ssh-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile .ssh/authorized_keys
+{% if sshd_trusted_user_ca_keys %}
+TrustedUserCAKeys /etc/ssh/trusted_user_ca_keys.pub
+AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+{% endif %}
+{% if sshd_allow_users %}
+AllowUsers {{ sshd_allow_users | join(' ') }}
+{% endif %}
+{% if sshd_allow_groups %}
+AllowGroups {{ sshd_allow_groups | join(' ') }}
+{% endif %}
+
+MaxAuthTries 3
+MaxSessions 3
+LoginGraceTime 60
+MaxStartups 10:30:100
+ClientAliveInterval 300
+ClientAliveCountMax 2
+{% if sshd_penalty_exempt %}
+PerSourcePenaltyExemptList {{ sshd_penalty_exempt | join(',') }}
+{% endif %}
+
+# A bastion: ProxyJump and agent forwarding stay on.
+AllowTcpForwarding yes
+AllowAgentForwarding yes
+GatewayPorts clientspecified
+AllowStreamLocalForwarding no
+X11Forwarding no
+
+Subsystem sftp /usr/libexec/sftp-server

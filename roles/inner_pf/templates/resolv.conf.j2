@@ -1,6 +1,0 @@
-# Managed by acidnetworks.bastion_openbsd, role inner_pf: pf lets DNS out
-# only to these servers.
-{% for server in inner_pf_dns_servers[:3] %}
-nameserver {{ server }}
-{% endfor %}
-lookup file bind

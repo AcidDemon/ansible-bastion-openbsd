@@ -7,27 +7,43 @@ set skip on lo
 set block-policy return
 
 table <bruteforce> persist
+table <tailnet> const {{ list(inner_pf_tailnet) }}
+{% if inner_pf_trusted %}
+table <trusted> const {{ list(inner_pf_trusted) }}
+{% endif %}
 
 block
 block out log
-block in quick from <bruteforce>
+block in quick from urpf-failed
 
-# In
+# In. The tailnet and trusted sources pass before <bruteforce> is checked and
+# never meet the rate limit, so they cannot land in it.
+{% if inner_pf_public_tcp or inner_pf_tailnet_tcp %}
+pass in quick on {{ inner_pf_tailnet_if }} proto tcp from <tailnet> \
+	to port {{ list(inner_pf_public_tcp + inner_pf_tailnet_tcp) }}
+{% endif %}
+{% if inner_pf_trusted and inner_pf_public_tcp %}
+pass in quick proto tcp from <trusted> to port {{ list(inner_pf_public_tcp) }}
+{% endif %}
+pass in quick on {{ inner_pf_tailnet_if }} inet proto icmp from <tailnet> icmp-type echoreq
+pass in quick on {{ inner_pf_tailnet_if }} inet6 proto icmp6 from <tailnet> icmp6-type echoreq
+block drop in quick inet proto icmp icmp-type echoreq
+block drop in quick inet6 proto icmp6 icmp6-type echoreq
+block in quick from <bruteforce>
 {% if inner_pf_public_tcp %}
 pass in proto tcp to port {{ list(inner_pf_public_tcp) }} keep state \
 	(max-src-conn-rate {{ inner_pf_conn_rate }}, overload <bruteforce> flush global)
 {% endif %}
-{% if inner_pf_tailnet_tcp %}
-pass in proto tcp from {{ list(inner_pf_tailnet) }} to port {{ list(inner_pf_tailnet_tcp) }}
-{% endif %}
 pass in proto udp to port {{ inner_pf_tailscale_port }}
-pass in inet proto icmp icmp-type echoreq
-pass in inet6 proto icmp6
+pass in inet6 proto icmp6 icmp6-type { unreach toobig timex paramprob routeradv neighbrsol neighbradv }
 
-# Out
+# Out. DNS only from unbound: to its forwarders, and to MagicDNS over the
+# tailnet.
 pass out inet proto udp from port 68 to port 67
 pass out inet6 proto icmp6 icmp6-type { neighbrsol neighbradv routersol }
-pass out proto { tcp udp } to {{ list(inner_pf_dns_servers + inner_pf_magicdns) }} port 53
+pass out proto { tcp udp } to {{ list(inner_pf_dns_servers) }} port 53 user _unbound
+pass out on {{ inner_pf_tailnet_if }} proto { tcp udp } to {{ list(inner_pf_magicdns) }} port 53 \
+	user _unbound
 pass out proto udp to port 123
 # packages, syspatch, Tailscale control and DERP, ntpd constraints
 pass out proto tcp to port 443

@@ -1,0 +1,24 @@
+---
+# Nothing plays sound on a server. smtpd stays: it delivers daily(8) and
+# security(8) mail locally.
+- name: Switch sndiod off
+  ansible.builtin.service:
+    name: sndiod
+    enabled: false
+    state: stopped
+
+# Login shells (ssh, su -) read /etc/profile; root's limit cannot be lifted.
+- name: Idle shells time out
+  ansible.builtin.blockinfile:
+    path: /etc/profile
+    create: true
+    mode: "0644"
+    marker: "# {mark} idle timeout, role inner_hardening of acidnetworks.bastion_openbsd"
+    block: |
+      if [ "$(id -u)" -eq 0 ]; then
+          TMOUT=300
+          readonly TMOUT
+      else
+          TMOUT=900
+      fi
+      export TMOUT

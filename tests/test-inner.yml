@@ -1,9 +1,14 @@
 ---
-# inner.yml on the unlocked lab target. pf lets SSH in and nothing else, lets
-# out only what the allowlist names, keeps DNS on fixed servers, and rolls back
-# a ruleset that would lock SSH out. Tailscale writes a saved state only where
-# there is none. Needs an unlocked lab target; leaves it unlocked.
-- name: Inner pf and Tailscale on the lab target
+# inner.yml on the unlocked lab target. A recordings partition on
+# /var/log/sessions, as older builds made it, moves to /var/log/ssh-sessions,
+# but not while a file there is open. pf lets SSH in and nothing else, drops
+# public pings, never puts the controller in <bruteforce> (an untrusted
+# source, the builder, does land there and expires), lets out only what the
+# allowlist names, and rolls back a ruleset that would lock SSH out. sndiod is
+# off, idle shells time out. Tailscale writes a saved state only where there
+# is none. Needs an unlocked lab target and the builder; leaves the target
+# unlocked.
+- name: Inner system on the lab target
   hosts: lab
   gather_facts: false
   roles:
@@ -11,11 +16,41 @@
   vars:
     repo: "{{ playbook_dir | dirname }}"
     inner_run: ansible-playbook playbooks/inner.yml -l {{ inventory_hostname }}
+    controller: "{{ inner_pf_trusted[0] }}"
+    builder: "{{ hostvars['lab-builder'].ansible_host }}"
   tasks:
     - name: Start without Tailscale state
       ansible.builtin.raw: |
         rcctl stop tailscaled >/dev/null 2>&1 || true
         rm -rf /var/db/tailscale
+      become: true
+      changed_when: true
+
+    - name: Mount the recordings partition where older builds had it, and keep a file open there
+      ansible.builtin.raw: |
+        set -e
+        old=/var/log/sessions new=/var/log/ssh-sessions
+        if mount | grep -q " on $new "; then umount "$new"; fi
+        if [ -d "$new" ]; then mv "$new" "$old"; fi
+        sed -i "s, $new , $old ," /etc/fstab
+        mount | grep -q " on $old " || mount "$old"
+        touch "$old/marker"
+        nohup sh -c "cd $old && exec sleep 600" </dev/null >/dev/null 2>&1 &
+        echo $! >/tmp/test-inner-busy.pid
+      become: true
+      changed_when: true
+
+    - name: Run inner.yml, which leaves a busy partition alone
+      ansible.builtin.command:
+        cmd: "{{ inner_run }} -e '{\"tailscale_state\": \"{}\"}'"
+        chdir: "{{ repo }}"
+      delegate_to: localhost
+      register: busy
+      changed_when: true
+      failed_when: busy.rc == 0 or 'is busy' not in busy.stdout
+
+    - name: Close the file
+      ansible.builtin.raw: kill "$(cat /tmp/test-inner-busy.pid)"; rm -f /tmp/test-inner-busy.pid
       become: true
       changed_when: true
 
@@ -26,17 +61,43 @@
       delegate_to: localhost
       changed_when: true
 
-    - name: The role's ruleset is loaded, DNS is fixed, Tailscale runs on the saved state
+    - name: The partition moved with its files and mount options
+      ansible.builtin.raw: |
+        grep -q ' /var/log/ssh-sessions ffs rw,nodev,nosuid,noexec ' /etc/fstab || { echo "fstab not moved"; exit 1; }
+        ! grep -q ' /var/log/sessions ' /etc/fstab || { echo "old fstab line left"; exit 1; }
+        mount | grep -q ' on /var/log/ssh-sessions type ffs (local, nodev, noexec, nosuid)' ||
+          { echo "not mounted on /var/log/ssh-sessions"; exit 1; }
+        [ -f /var/log/ssh-sessions/marker ] || { echo "files did not move along"; exit 1; }
+        [ ! -e /var/log/sessions ] || { echo "/var/log/sessions left"; exit 1; }
+        rm /var/log/ssh-sessions/marker
+      become: true
+      changed_when: false
+
+    - name: The role's ruleset is loaded, DNS goes through unbound, Tailscale runs on the saved state
       ansible.builtin.raw: |
         head -1 /etc/pf.conf | grep -q 'role inner_pf' || { echo "pf.conf not the role's"; exit 1; }
         pfctl -sr | grep -q 'max-src-conn-rate' || { echo "ruleset not loaded"; exit 1; }
-        grep -q '^nameserver 1.1.1.1' /etc/resolv.conf || { echo "resolv.conf not fixed"; exit 1; }
-        ! grep -q resolvd /etc/resolv.conf || { echo "resolvd still writes resolv.conf"; exit 1; }
-        rcctl get resolvd flags | grep -q NO || { echo "resolvd still enabled"; exit 1; }
+        pfctl -sr | grep -q 'from urpf-failed' || { echo "no urpf check"; exit 1; }
+        crontab -l | grep -q '^[^#].*pfctl -q -t bruteforce -T expire 86400$' ||
+          { echo "no expiry job"; exit 1; }
+        grep -qx 'nameserver 127.0.0.1' /etc/resolv.conf || { echo "resolv.conf not on unbound"; exit 1; }
         f=/var/db/tailscale/tailscaled.state
         [ "$(stat -f %Lp "$f")" = 600 ] || { echo "state mode $(stat -f %Lp "$f")"; exit 1; }
         rcctl check tailscaled >/dev/null || { echo "tailscaled not running"; exit 1; }
       become: true
+      changed_when: false
+
+    - name: No sndiod, and root's idle shells time out after 300 s for good
+      ansible.builtin.raw: |
+        rcctl get sndiod flags | grep -q NO || { echo "sndiod enabled"; exit 1; }
+        ! pgrep -x sndiod >/dev/null || { echo "sndiod running"; exit 1; }
+        [ "$(ksh -l -c 'echo $TMOUT')" = 300 ] || { echo "root TMOUT not 300"; exit 1; }
+        ! ksh -l -c 'TMOUT=0' 2>/dev/null || { echo "root TMOUT not readonly"; exit 1; }
+      become: true
+      changed_when: false
+
+    - name: A user's idle login shell times out after 900 s
+      ansible.builtin.raw: "[ \"$(ksh -l -c 'echo $TMOUT')\" = 900 ]"
       changed_when: false
 
     - name: Allowed traffic goes out, the rest is refused
@@ -48,6 +109,58 @@
         ! ping -c 1 -w 3 8.8.4.4 >/dev/null 2>&1 || { echo "ping to any address allowed"; exit 1; }
       become: true
       changed_when: false
+
+    - name: Pings from outside the tailnet get no answer at all
+      ansible.builtin.command: ping -c 1 -W 3 {{ ansible_host }}
+      delegate_to: localhost
+      register: ping
+      changed_when: false
+      failed_when: ping.rc == 0 or 'nreachable' in ping.stdout
+
+    - name: The controller connects faster than the rate allows
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port }}"
+        timeout: 5
+      loop: "{{ range(15) | list }}"
+      delegate_to: localhost
+
+    - name: It is not in <bruteforce>; put it there
+      ansible.builtin.raw: |
+        ! pfctl -t bruteforce -T show | awk '{print $1}' | grep -qx '{{ controller }}' ||
+          { echo "trusted source in <bruteforce>"; exit 1; }
+        pfctl -q -t bruteforce -T add '{{ controller }}'
+      become: true
+      changed_when: true
+
+    - name: A trusted source in <bruteforce> still gets in
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port }}"
+        timeout: 10
+      delegate_to: localhost
+
+    - name: Take it out again
+      ansible.builtin.raw: pfctl -q -t bruteforce -T delete '{{ controller }}'
+      become: true
+      changed_when: true
+
+    - name: The builder connects faster than the rate allows
+      ansible.builtin.raw: |
+        i=0
+        while [ $i -lt 15 ]; do nc -z -w 2 {{ ansible_host }} {{ ansible_port }} >/dev/null 2>&1; i=$((i + 1)); done
+      delegate_to: lab-builder
+      changed_when: false
+
+    - name: It lands in <bruteforce>, and the expiry job's command takes it out
+      ansible.builtin.raw: |
+        pfctl -t bruteforce -T show | awk '{print $1}' | grep -qx '{{ builder }}' ||
+          { echo "builder not in <bruteforce>"; exit 1; }
+        sleep 2
+        pfctl -q -t bruteforce -T expire 1
+        [ -z "$(pfctl -t bruteforce -T show)" ] || { echo "entries left after expiry"; exit 1; }
+      become: true
+      changed_when: true
 
     - name: Listen on a port pf does not open
       ansible.builtin.raw: |
@@ -75,7 +188,9 @@
         cmd: "{{ inner_run }} -e '{\"tailscale_state\": \"{\\\"marker\\\": 1}\"}'"
         chdir: "{{ repo }}"
       delegate_to: localhost
+      register: again
       changed_when: true
+      failed_when: again.rc != 0 or not (again.stdout is search('lab\\s*:.*changed=0'))
 
     - name: The state tailscaled already has is kept
       ansible.builtin.raw: "! grep -q marker /var/db/tailscale/tailscaled.state"

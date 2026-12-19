@@ -1,0 +1,126 @@
+---
+# sshd_config from the template, checked with sshd -t and kept only once a
+# new SSH login still works, plus the CA key and principals files it names.
+- name: Someone may log in
+  ansible.builtin.assert:
+    that: sshd_allow_users | length > 0 or sshd_allow_groups | length > 0
+    fail_msg: set sshd_allow_users or sshd_allow_groups
+
+- name: Users on the host
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Trusted user CA keys
+  ansible.builtin.copy:
+    content: "{{ sshd_trusted_user_ca_keys | trim }}\n"
+    dest: /etc/ssh/trusted_user_ca_keys.pub
+    owner: root
+    group: wheel
+    mode: "0644"
+  when: sshd_trusted_user_ca_keys | length > 0
+
+- name: Principals directory
+  ansible.builtin.file:
+    path: /etc/ssh/auth_principals
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+
+- name: Principals per user
+  ansible.builtin.copy:
+    content: "{{ item.value | join('\n') }}\n"
+    dest: /etc/ssh/auth_principals/{{ item.key }}
+    owner: root
+    group: wheel
+    mode: "0644"
+  loop: "{{ sshd_principals | dict2items | selectattr('key', 'in', ansible_facts.getent_passwd) }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Find principals files
+  ansible.builtin.find:
+    paths: /etc/ssh/auth_principals
+    file_type: any
+  register: sshd_principal_files
+
+# Only users in sshd_principals get in with a certificate.
+- name: Remove the others
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ sshd_principal_files.files | map(attribute='path') | reject('in', keep) }}"
+  vars:
+    keep: >-
+      {{ sshd_principals.keys() | select('in', ansible_facts.getent_passwd)
+         | map('regex_replace', '^', '/etc/ssh/auth_principals/') | list }}
+
+# A staging copy: the reload below is what changes the host.
+- name: Render sshd_config
+  ansible.builtin.template:
+    src: sshd_config.j2
+    dest: /etc/ssh/sshd_config.new
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  changed_when: false
+
+- name: Compare it with the configuration in place
+  ansible.builtin.command: cmp -s /etc/ssh/sshd_config.new /etc/ssh/sshd_config
+  register: sshd_same
+  changed_when: false
+  failed_when: sshd_same.rc not in [0, 1]
+
+- name: Drop the staging copy of an unchanged configuration
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.new
+    state: absent
+  when: sshd_same.rc == 0
+  changed_when: false
+
+- name: Reload sshd, guarded by a rollback
+  when: sshd_same.rc == 1
+  block:
+    # The old configuration comes back after sshd_rollback_seconds unless a
+    # new login below gets through. rcctl restart only replaces the listener;
+    # sessions keep running.
+    - name: Install it with the old one queued to come back
+      ansible.builtin.shell: |
+        set -eu
+        cp -p /etc/ssh/sshd_config /etc/ssh/sshd_config.prev
+        nohup sh -c 'sleep {{ sshd_rollback_seconds }}
+          mv /etc/ssh/sshd_config.prev /etc/ssh/sshd_config; rcctl restart sshd' \
+          </dev/null >/dev/null 2>&1 &
+        echo $! >/var/run/sshd-rollback.pid
+        mv /etc/ssh/sshd_config.new /etc/ssh/sshd_config
+        rcctl reload sshd
+      changed_when: true
+
+    # Ansible's multiplexed connection outlives the reload; close it so the
+    # next task logs in afresh.
+    - name: Close the connection
+      ansible.builtin.meta: reset_connection
+
+    - name: A new SSH login still works
+      ansible.builtin.ping:
+      become: false
+      ignore_unreachable: true
+      register: sshd_login
+
+    - name: Stop unless it did
+      ansible.builtin.assert:
+        that: not (sshd_login.unreachable | default(false))
+        quiet: true
+
+    - name: Keep the new configuration
+      ansible.builtin.shell: |
+        set -eu
+        kill "$(cat /var/run/sshd-rollback.pid)"
+        rm -f /var/run/sshd-rollback.pid /etc/ssh/sshd_config.prev
+      changed_when: true
+  rescue:
+    - name: Stop, the old configuration comes back
+      ansible.builtin.fail:
+        msg: >-
+          the new sshd_config refuses {{ ansible_user }}'s login: it is rolled back
+          within {{ sshd_rollback_seconds }} seconds. Check sshd_allow_users and
+          sshd_allow_groups.
