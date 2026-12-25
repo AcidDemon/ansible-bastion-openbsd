@@ -1,0 +1,65 @@
+---
+# Required, from the inventory:
+# - session_recording_theatron_recipient: theatron's age public key. Every
+#   recording and the live mirror are encrypted to it. inner.yml runs the role
+#   only where it is set.
+# - session_recording_sentinel_identity (secret): the age identity matching
+#   it, which the sentinel decrypts recordings with.
+
+# The unsigned packages build_recording made from the pinned commits, on the
+# controller. They create _katagrapho, _katagrapho-readers, _session-proxy,
+# _epitropos-forward and _epitropos-collector.
+session_recording_katagrapho_package: >-
+  {{ bastion_project_dir }}/.build/{{ lookup('ansible.builtin.file',
+  bastion_project_dir ~ '/.build/katagrapho-' ~ katagrapho_git_ref ~ '.pkgname') }}.tgz
+session_recording_epitropos_package: >-
+  {{ bastion_project_dir }}/.build/{{ lookup('ansible.builtin.file',
+  bastion_project_dir ~ '/.build/epitropos-' ~ epitropos_git_ref ~ '.pkgname') }}.tgz
+
+# More age recipients for the recordings, e.g. the admins' age1yubikey1 keys.
+session_recording_extra_recipients: []
+
+# Users whose logins are recorded: their login class becomes
+# session_recording_login_class, whose shell is epitropos. The shell in their
+# passwd entry stays and is the one epitropos starts. Taking a user off the
+# list does not change their class back.
+session_recording_users: []
+session_recording_login_class: recorded
+# The class the recorded class inherits everything else from (tc=).
+session_recording_login_class_base: default
+# Shell for a recorded user without one in passwd.
+session_recording_default_shell: /bin/ksh
+
+# A change that stops a new SSH login of ansible_user is undone after this
+# long: users' classes and the files under /etc/login.conf.d and
+# /etc/epitropos go back to what they were. It only proves recording works
+# when ansible_user is in session_recording_users.
+session_recording_rollback_seconds: 90
+
+# epitropos-reaper kills what a session leaves running at logout; without it
+# those processes keep running.
+session_recording_use_reaper: false
+# Groups whose sessions are denied when recording fails; everyone else's
+# follow the closed default too.
+session_recording_closed_for_groups: [wheel]
+# Printed before the shell starts, verbatim; "" prints nothing.
+session_recording_notice: "\nATTENTION! Your session is being recorded!\n\n"
+
+# Live viewing: an encrypted mirror of each running session in
+# /var/run/epitropos/live, readable with the live recipient's identity.
+session_recording_live: true
+session_recording_live_recipient: "{{ session_recording_theatron_recipient }}"
+
+# The collector, which epitropos-forward ships recordings to, on loopback.
+session_recording_collector_port: 8444
+# How often epitropos-forward pushes, as a cron minute field. It does nothing
+# until enrolled by hand (epitropos-collector enroll, then
+# epitropos-forward enroll --collector 127.0.0.1:<port>).
+session_recording_forward_minute: "*/5"
+
+session_recording_sentinel_identity_path: /var/lib/epitropos-sentinel/age-identity
+
+# Recordings (*.age, *.cast) older than this are deleted weekly, once
+# epitropos-forward has shipped them; until it is enrolled none are.
+# Manifests stay: they are the chain.
+session_recording_retention_days: 90

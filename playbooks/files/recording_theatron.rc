@@ -1,0 +1,13 @@
+#!/bin/ksh
+
+daemon="/usr/local/bin/theatron-backend"
+daemon_flags="--env-file /etc/theatron/theatron.env"
+daemon_user="_theatron"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1

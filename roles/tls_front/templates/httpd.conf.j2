@@ -1,0 +1,11 @@
+# Managed by acidnetworks.bastion_openbsd, role tls_front. The next inner.yml
+# run replaces local changes. Only relayd talks to it.
+server "{{ tls_front_domain }}" {
+	listen on 127.0.0.1 port {{ tls_front_httpd_port }}
+	root "{{ tls_front_web_root }}"
+
+	# The web build routes in the browser.
+	location not found "/*" {
+		request rewrite "/index.html"
+	}
+}

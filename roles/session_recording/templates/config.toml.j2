@@ -1,0 +1,28 @@
+# Managed by acidnetworks.bastion_openbsd, role session_recording. The next
+# inner.yml run replaces local changes.
+[general]
+katagrapho_path = "/usr/local/bin/katagrapho"
+use_reaper = {{ session_recording_use_reaper | bool | lower }}
+
+[shell]
+default = {{ session_recording_default_shell | to_json }}
+
+[shell.users]
+{% for user in session_recording_users %}
+{{ user | to_json }} = {{ (ansible_facts.getent_passwd[user][5] or session_recording_default_shell) | to_json }}
+{% endfor %}
+
+[encryption]
+enabled = true
+recipient_file = "/etc/epitropos/recording-recipients"
+
+[fail_policy]
+default = "closed"
+closed_for_groups = {{ session_recording_closed_for_groups | to_json }}
+
+[notice]
+text = {{ session_recording_notice | to_json }}
+
+[live]
+enabled = {{ session_recording_live | bool | lower }}
+recipient_file = "/etc/epitropos/live-recipient"

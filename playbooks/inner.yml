@@ -5,8 +5,11 @@
 # idle shell timeouts (role inner_hardening), tailscaled with an optional
 # saved state and hands off resolv.conf (role tailscale), step-ca and Tang
 # when their values are in the inventory (roles step_ca and tang; tang needs
-# the packages from build_tang). unbound comes before inner_pf, whose ruleset
-# only lets unbound query DNS servers.
+# the packages from build_tang), and session recording when its values are in
+# the inventory (roles session_recording, theatron and tls_front; they need the
+# packages from build_recording). unbound comes before inner_pf, whose ruleset
+# only lets unbound query DNS servers. session_recording comes after sshd: its
+# lockout guard checks that a fresh login still gets through.
 # Run with -e target_host=<host> -K while the host is unlocked.
 - name: Inner system
   hosts: "{{ target_host if target_host is defined else 'inner' }}"
@@ -31,3 +34,9 @@
       when: step_ca_root_crt is defined
     - role: tang
       when: tang_sig_jwk is defined
+    - role: session_recording
+      when: session_recording_theatron_recipient is defined
+    - role: theatron
+      when: theatron_oidc_issuer is defined
+    - role: tls_front
+      when: tls_front_acme_email is defined

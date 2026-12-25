@@ -98,6 +98,7 @@ The lab uses throwaway keys in `.vagrant/` (`lab_ed25519`, `lab_unlock_ed25519`,
 | `sh tests/test-age-tty.sh` | controller | a passphrase identity fails with plain age under Ansible and decrypts through `bin/age-tty` |
 | `sh tests/test-unlock-lookup.sh` | controller | `bin/unlock` finds the outer host without running a secrets vars plugin, says why when it cannot, takes it from `BASTION_OUTER_TARGET` under a playbook, and starts ssh only after age is done |
 | `sh tests/test-patch-skip.sh` | controller | `patch` skips the layer that is not running with a reason instead of an unreachable error |
+| `sh tests/test-recording-retention.sh` | controller | retention deletes old recordings only up to epitropos-forward's cursor, none without one |
 
 `sh tests/lint.sh` runs yamllint, ansible-lint, shellcheck and a syntax check of every
 playbook.
@@ -228,8 +229,9 @@ and port 853 instead of 53 in inner_pf; it is not set up.
 
 ### pf
 
-pf lets in the TCP ports in `inner_pf_public_tcp` (default 22), `inner_pf_tailnet_tcp`
-from the tailnet only, and Tailscale's UDP port. A source that opens public ports faster
+pf lets in the TCP ports in `inner_pf_public_tcp` (default 22), `inner_pf_web_tcp`
+without the rate limit (HTTPS: a browser opens several connections per page),
+`inner_pf_tailnet_tcp` from the tailnet only, and Tailscale's UDP port. A source that opens public ports faster
 than `inner_pf_conn_rate` lands in `<bruteforce>`; an hourly cron job deletes entries
 older than `inner_pf_bruteforce_expire` (one day). The tailnet and `inner_pf_trusted`
 (admin addresses) pass before that check and never land there. Tailnet passes, pings
@@ -239,9 +241,9 @@ pings are dropped without an answer. Packets that fail the unicast reverse path 
 
 Out it lets only DHCP, IPv6 neighbour discovery, DNS from unbound (`_unbound`) to
 `inner_pf_dns_servers` and, on `inner_pf_tailnet_if`, to MagicDNS, NTP, HTTPS, Tailscale's
-UDP port, SSH to
-`inner_pf_ssh_destinations`, STUN to `inner_pf_stun_destinations` and ping to
-`inner_pf_icmp_destinations`; blocked packets go to pflog.
+UDP port, TCP from the user to the port in each `inner_pf_tailnet_egress_tcp` item on the
+tailnet, SSH to `inner_pf_ssh_destinations`, STUN to `inner_pf_stun_destinations` and ping
+to `inner_pf_icmp_destinations`; blocked packets go to pflog.
 
 A changed ruleset is loaded with the old one queued to come back after
 `inner_pf_rollback_seconds` (90). It is kept only once a new connection to the SSH port
@@ -319,6 +321,77 @@ then the same Tang server, and Clevis bindings against it survive. Open the port
 `inner_pf_tailnet_tcp`; with `tang_check_address` (the tailnet address) the run fetches
 the advertisement from the controller too.
 
+## Session recording
+
+OpenBSD has no packages for katagrapho, epitropos or theatron, so `build_recording` builds
+the commits pinned in `roles/settings/defaults/main.yml` on the builder:
+
+    ansible-playbook acidnetworks.bastion_openbsd.build_recording
+
+The controller fetches the sources (theatron-v2 is private and comes over the controller's
+SSH key) and checks they are the pinned commits. The builder runs `cargo build --release
+--locked` and `npm ci && npm run build` as the unprivileged `_recbuild`, checks that every
+katagrapho and epitropos binary reports its commit (theatron's report none), and as root
+`pkg_create` makes `katagrapho-<v>.tgz`, `epitropos-<v>.tgz` and `theatron-<v>.tgz` in
+`.build/`, `<v>` being `<name>_version` and the commit's UTC time, e.g. `0.1.0.20261120143005`,
+with the short commit in the package's comment; `<name>-<ref>.pkgname` tells the roles which
+package the pinned ref became. The packages create their accounts (`_katagrapho`,
+`_katagrapho-readers`, `_session-proxy`, `_epitropos-forward`, `_epitropos-collector`,
+`_theatron`, uids 990 to 995) and carry `/etc/rc.d/epitropos_collector`,
+`epitropos_sentinel`, `epitropos_reaper` and `theatron`.
+When a ref changes, `inner` replaces the installed package with the new build
+(`pkg_add -u`, also to an older commit). A rebuild of the same commit has the same version
+and is not installed over the old one; remove it with `pkg_delete` first. Without
+epitropos no user in class `recorded` can log in, so keep the session that ran
+`pkg_delete` open until `inner` has installed the new one.
+
+To release a fix in katagrapho, epitropos or theatron: commit and push it in its repo,
+set the `*_git_ref` in `roles/settings/defaults/main.yml` to that commit (and `*_version`
+when the release number changes), run `build_recording`, then `inner`.
+
+With `session_recording_theatron_recipient` in the inventory, `inner` installs katagrapho
+and epitropos (role `session_recording`). Users in `session_recording_users` get login
+class `recorded`, whose `shell=` is epitropos; it starts the shell from their passwd
+entry and records the session through katagrapho, encrypted to theatron's recipient and
+`session_recording_extra_recipients`, into `/var/log/ssh-sessions`. A recording failure
+denies the session (`fail_policy` closed). `/etc/epitropos/config.toml` is root's, 0644,
+with `use_reaper` from `session_recording_use_reaper` (off). The collector listens on
+127.0.0.1:`session_recording_collector_port` (8444), the sentinel scans what it stores,
+and cron runs `epitropos-forward push --once` every five minutes once the forwarder is
+enrolled, which stays a manual step, as root:
+
+    su -s /bin/sh _epitropos-collector -c 'epitropos-collector enroll <host>'
+    su -s /bin/sh _epitropos-forward -c 'epitropos-forward enroll --collector 127.0.0.1:8444 \
+      --token <token> --expect-fingerprint <fingerprint>'
+
+A weekly job deletes recordings older than `session_recording_retention_days` (90), but
+only those epitropos-forward has shipped; until it is enrolled nothing is deleted.
+Manifests stay. The collector's store has no retention.
+
+New login classes and recorder files are installed with the old ones queued to come
+back after `session_recording_rollback_seconds` (90). They are kept only once a fresh SSH
+login as Ansible's user works, which proves recording only when that user is recorded.
+
+With `theatron_oidc_issuer` in the inventory, role `theatron` runs the viewer on
+`theatron_bind` (127.0.0.1:8730) as `_theatron`, with OIDC sign-in. `theatron_oidc_env`
+(`THEATRON_OIDC_CLIENT_SECRET=...`) and the settings share `/etc/theatron/theatron.env`,
+0400. With `theatron_analyst` cron sweeps new recordings every five minutes through the
+LLM at `theatron_analyst_llm_url`; open its port for `theatron_collector_user` in
+`inner_pf_tailnet_egress_tcp`.
+
+With `tls_front_acme_email` in the inventory, role `tls_front` puts relayd in front on
+`tls_front_port` (443) with security headers and a CSP: `/api/` goes to theatron, the rest
+to httpd on loopback, which serves the web build. lego gets the certificate from Let's
+Encrypt over DNS-01 at Cloudflare (`tls_front_cloudflare_dns_api_token`) and renews it from
+cron. Open the port in `inner_pf_web_tcp`.
+
+The lab has no IdP and no public name, so only `session_recording` can be rehearsed
+there. `inventory/lab.yml` records `labadmin`; with the packages built and a throwaway
+key from `age-keygen -o .vagrant/lab-recording.key`:
+
+    ansible-playbook playbooks/inner.yml -e target_host=lab -K \
+      -e session_recording_theatron_recipient=$(age-keygen -y .vagrant/lab-recording.key)
+
 ## Rules that keep it bootable
 
 Never run `bioctl -d` on the inner volume. It writes `BIOC_SCNOAUTOASSEMBLE` into the
@@ -370,7 +443,8 @@ the keydisk and reboot:
     files/inner/keydisk-wipe.sh inner boot hook
     files/install/              build-inner.sh and the inner disklabel template
     playbooks/                  build_miniroot, provision, outer_finalize, build_inner,
-                                enroll, patch, upgrade_inner, inner, build_tang
+                                enroll, patch, upgrade_inner, inner, build_tang,
+                                build_recording
     roles/settings/             defaults every playbook loads
     roles/unbound/              unbound as the validating resolver, MagicDNS for the tailnet
     roles/inner_pf/             inner pf ruleset, rollback guard
@@ -379,6 +453,9 @@ the keydisk and reboot:
     roles/tailscale/            Tailscale with an optional saved state
     roles/step_ca/              step-ca with an SSH CA and an OIDC provisioner
     roles/tang/                 Tang from build_tang's packages, keys from the inventory
+    roles/session_recording/    katagrapho, epitropos, collector, sentinel, rollback guard
+    roles/theatron/             theatron and its analyst
+    roles/tls_front/            relayd and httpd in front of theatron, lego certificates
     galaxy.yml, meta/           collection metadata
     inventory/lab.yml           the lab's inventory
     packer/, Vagrantfile        lab

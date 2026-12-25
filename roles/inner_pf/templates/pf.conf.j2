@@ -34,6 +34,9 @@ block in quick from <bruteforce>
 pass in proto tcp to port {{ list(inner_pf_public_tcp) }} keep state \
 	(max-src-conn-rate {{ inner_pf_conn_rate }}, overload <bruteforce> flush global)
 {% endif %}
+{% if inner_pf_web_tcp %}
+pass in proto tcp to port {{ list(inner_pf_web_tcp) }}
+{% endif %}
 pass in proto udp to port {{ inner_pf_tailscale_port }}
 pass in inet6 proto icmp6 icmp6-type { unreach toobig timex paramprob routeradv neighbrsol neighbradv }
 
@@ -51,6 +54,9 @@ pass out proto udp to port {{ inner_pf_tailscale_port }}
 {% if inner_pf_ssh_destinations %}
 pass out proto tcp to {{ list(inner_pf_ssh_destinations) }} port 22
 {% endif %}
+{% for e in inner_pf_tailnet_egress_tcp %}
+pass out on {{ inner_pf_tailnet_if }} proto tcp to <tailnet> port {{ e.port }} user {{ e.user }}
+{% endfor %}
 {% if inner_pf_stun_destinations %}
 pass out proto udp to {{ list(inner_pf_stun_destinations) }} port 3478
 {% endif %}

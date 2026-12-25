@@ -1,0 +1,94 @@
+---
+# relayd on tls_front_port with the certificate lego gets over DNS-01, httpd
+# behind it on loopback. lego resolves through unbound and only talks HTTPS.
+- name: Terms of service
+  ansible.builtin.assert:
+    that: tls_front_acme_accept_tos | bool
+    fail_msg: Set tls_front_acme_accept_tos to accept {{ tls_front_acme_server }}'s terms of service.
+
+- name: Install lego
+  ansible.builtin.command: pkg_add -I lego
+  args:
+    creates: /usr/local/bin/lego
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0700"
+  loop:
+    - /etc/lego
+    - /var/db/lego
+
+- name: Cloudflare token
+  ansible.builtin.copy:
+    content: "{{ tls_front_cloudflare_dns_api_token }}"
+    dest: /etc/lego/cloudflare-token
+    owner: root
+    group: wheel
+    mode: "0400"
+  no_log: true
+
+- name: Certificate script
+  ansible.builtin.template:
+    src: tls-front-cert.j2
+    dest: /usr/local/sbin/tls-front-cert
+    owner: root
+    group: wheel
+    mode: "0750"
+
+# The run hook installs it into /etc/ssl for relayd.
+- name: Get the certificate
+  ansible.builtin.command: /usr/local/sbin/tls-front-cert run
+  args:
+    creates: /etc/ssl/private/{{ tls_front_domain }}.key
+
+# lego sleeps up to 8 minutes before it renews, and renews 30 days ahead.
+- name: Renew it daily
+  ansible.builtin.cron:
+    name: tls-front-cert
+    minute: "~"
+    hour: "~"
+    job: -n /usr/local/sbin/tls-front-cert renew
+
+- name: Web server configuration
+  ansible.builtin.template:
+    src: httpd.conf.j2
+    dest: /etc/httpd.conf
+    mode: "0644"
+    validate: httpd -n -f %s
+  notify: Restart httpd
+
+- name: TLS relay configuration
+  ansible.builtin.template:
+    src: relayd.conf.j2
+    dest: /etc/relayd.conf
+    mode: "0600"
+    validate: relayd -n -f %s
+  notify: Reload relayd
+
+- name: Run httpd and relayd
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - httpd
+    - relayd
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+# From the controller, the way browsers reach it.
+- name: Theatron answers through the relay
+  ansible.builtin.uri:
+    url: "{{ tls_front_check_url }}"
+  register: tls_front_health
+  until: tls_front_health.status == 200
+  retries: 6
+  delay: 5
+  delegate_to: localhost
+  become: false
+  when: tls_front_check_url | length > 0

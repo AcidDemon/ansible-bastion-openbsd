@@ -1,0 +1,329 @@
+---
+# Build <deployment>/.build/katagrapho-<v>.tgz, epitropos-<v>.tgz and
+# theatron-<v>.tgz from the commits pinned in roles/settings, <v> being
+# <name>_version.<commit time>; <name>-<ref>.pkgname next to them names the
+# package each pin became. The controller fetches the sources (it holds the
+# credentials for private repos), the builder compiles them as _recbuild with
+# the rust and node packages and root packages them with pkg_create. Each
+# package creates its own accounts; install them unsigned (pkg_add -D
+# unsigned) in this order.
+#
+# katagrapho-<v>.tgz
+#   _katagrapho (uid/gid 990), group _katagrapho-readers (991)
+#   bin/katagrapho          6550 _katagrapho:_katagrapho
+#   bin/katagrapho-keygen, bin/katagrapho-verify
+# epitropos-<v>.tgz, needs katagrapho
+#   _session-proxy (992), _epitropos-forward (993), _epitropos-collector (994);
+#   group _katagrapho declared again for the proxy's mode
+#   bin/epitropos           6551 _session-proxy:_katagrapho
+#   bin/epitropos-collector, -forward, -live, -play, -reaper, -sentinel
+#   share/examples/epitropos/sentinel-rules.toml, @sample
+#     /etc/epitropos-sentinel/rules.toml
+#   /etc/rc.d/epitropos_collector, epitropos_sentinel (both _epitropos-collector),
+#   epitropos_reaper (root)
+# theatron-<v>.tgz
+#   _theatron (995)
+#   bin/theatron-backend, bin/theatron-analyst
+#   /var/www/theatron/  the built SPA
+#   /etc/rc.d/theatron  (_theatron, --env-file /etc/theatron/theatron.env)
+#
+# Not packaged: epitropos-ns-exec and the PAM module (Linux only) and
+# epitropos-audit (Linux audit). Supplementary groups are left to the roles:
+# _epitropos-forward in _katagrapho-readers, _theatron in _epitropos-collector.
+- name: Build katagrapho, epitropos and theatron packages
+  hosts: builder
+  gather_facts: false
+  become: true
+  roles:
+    - settings
+  vars:
+    maintainer: acidnetworks.bastion_openbsd build_recording <root@localhost>
+    sources:
+      - name: katagrapho
+        url: "{{ katagrapho_git_url }}"
+        ref: "{{ katagrapho_git_ref }}"
+        version: "{{ katagrapho_version }}"
+      - name: epitropos
+        url: "{{ epitropos_git_url }}"
+        ref: "{{ epitropos_git_ref }}"
+        version: "{{ epitropos_version }}"
+      - name: theatron
+        url: "{{ theatron_git_url }}"
+        ref: "{{ theatron_git_ref }}"
+        version: "{{ theatron_version }}"
+    uid:
+      katagrapho: "{{ katagrapho_uid }}"
+      katagrapho_readers: "{{ katagrapho_readers_gid }}"
+      session_proxy: "{{ session_proxy_uid }}"
+      forward: "{{ epitropos_forward_uid }}"
+      collector: "{{ epitropos_collector_uid }}"
+      theatron: "{{ theatron_uid }}"
+  tasks:
+    - name: Build tools
+      ansible.builtin.command: pkg_add -I rust node git
+      register: build_deps
+      changed_when: build_deps.stdout | length > 0
+
+    - name: Look for the builder's build disk
+      ansible.builtin.stat:
+        path: /build
+      register: build_disk
+
+    - name: Make a private work directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ '/build' if build_disk.stat.isdir | default(false) else '/var/tmp' }}"
+        prefix: recording.
+      register: work
+
+    # cargo build scripts and npm install scripts run as this user, not root.
+    - name: Build user
+      ansible.builtin.user:
+        name: _recbuild
+        comment: build_recording
+        home: /var/empty
+        create_home: false
+        shell: /sbin/nologin
+
+    - name: Make a work directory on the controller
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: recording.
+      register: controller_work
+      delegate_to: localhost
+      become: false
+
+    - name: Build the packages
+      block:
+        # With .git, so the build scripts embed the commit. The package
+        # version is <version>.<commit time, UTC>: digits only, as pkg_add
+        # compares versions, and later for every later commit.
+        - name: Fetch the pinned sources on the controller
+          ansible.builtin.shell: |
+            set -eu
+            cd {{ controller_work.path | quote }}
+            echo '{'
+            {% for s in sources %}
+            git init -q src/{{ s.name }}
+            git -C src/{{ s.name }} fetch -q --depth 1 {{ s.url | quote }} {{ s.ref | quote }}
+            git -C src/{{ s.name }} checkout -q FETCH_HEAD
+            test "$(git -C src/{{ s.name }} rev-parse HEAD)" = {{ s.ref | quote }}
+            {% if not loop.first %}
+            echo ,
+            {% endif %}
+            TZ=UTC0 git -C src/{{ s.name }} log -1 --date=format-local:%Y%m%d%H%M%S \
+              --format='"{{ s.name }}": {"name": "{{ s.name }}-{{ s.version }}.%cd", "commit": "%h"}'
+            {% endfor %}
+            echo '}'
+            tar -czf src.tgz src
+          delegate_to: localhost
+          become: false
+          register: fetched
+          changed_when: true
+
+        - name: Package names
+          ansible.builtin.set_fact:
+            pkg: "{{ fetched.stdout | from_json }}"
+
+        - name: Copy them to the builder
+          ansible.builtin.copy:
+            src: "{{ controller_work.path }}/src.tgz"
+            dest: "{{ work.path }}/src.tgz"
+            mode: "0600"
+
+        - name: Build katagrapho and epitropos
+          ansible.builtin.shell: |
+            set -eu
+            cd {{ work.path | quote }}
+            tar xzf src.tgz
+            chown -R _recbuild .
+            su -s /bin/sh _recbuild -c 'set -eu
+              export HOME=$PWD CARGO_HOME=$PWD/cargo
+              (cd src/katagrapho && cargo build --release --locked >../../katagrapho-build.log 2>&1)
+              (cd src/epitropos && cargo build --release --locked -p epitropos -p epitropos-collector \
+                -p epitropos-sentinel -p epitropos-live -p epitropos-reaper >../../epitropos-build.log 2>&1)'
+          changed_when: true
+
+        - name: Build theatron
+          ansible.builtin.shell: |
+            set -eu
+            cd {{ work.path | quote }}
+            su -s /bin/sh _recbuild -c 'set -eu
+              export HOME=$PWD CARGO_HOME=$PWD/cargo npm_config_cache=$PWD/npm
+              cd src/theatron
+              (cd backend && cargo build --release --locked >../../../theatron-build.log 2>&1)
+              (cd web && npm ci && npm run build) >../../theatron-web.log 2>&1
+              test -s web/dist/index.html'
+          changed_when: true
+
+        # theatron's binaries do not report a commit; the controller checked
+        # its checkout against the pin.
+        - name: The built binaries carry their commit
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}/src
+            su -s /bin/sh _recbuild -c 'set -eu -o pipefail
+              k=$(git -C katagrapho rev-parse --short HEAD)
+              e=$(git -C epitropos rev-parse --short HEAD)
+              for b in katagrapho katagrapho-keygen katagrapho-verify; do
+                katagrapho/target/release/$b --version | grep -q "$k" || { echo "$b: no $k"; exit 1; }
+              done
+              for b in epitropos epitropos-play epitropos-forward epitropos-collector epitropos-sentinel \
+                epitropos-live; do
+                epitropos/target/release/$b --version | grep -q "$e" || { echo "$b: no $e"; exit 1; }
+              done'
+          changed_when: false
+
+        # Nothing of the build user's may run or stay writable while root
+        # packages the tree.
+        - name: Hand the tree back to root
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            while pkill -KILL -U _recbuild; do sleep 1; done
+            cd {{ work.path | quote }}
+            # A file not owned by the build user is a hard link it planted.
+            if [ -n "$(find . ! -user _recbuild)" ]; then
+              echo "foreign files in the build tree" >&2; exit 1
+            fi
+            chown -R root:wheel .
+            chmod 0700 .
+          changed_when: true
+
+        - name: Stage directories
+          ansible.builtin.file:
+            path: "{{ work.path }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - stage-katagrapho/usr/local/bin
+            - stage-epitropos/usr/local/bin
+            - stage-epitropos/usr/local/share/examples/epitropos
+            - stage-epitropos/etc/rc.d
+            - stage-theatron/usr/local/bin
+            - stage-theatron/var/www
+            - stage-theatron/etc/rc.d
+
+        - name: Stage the rc scripts
+          ansible.builtin.copy:
+            src: "recording_{{ item.src }}.rc"
+            dest: "{{ work.path }}/stage-{{ item.pkg }}/etc/rc.d/{{ item.src }}"
+            mode: "0555"
+          loop:
+            - { pkg: epitropos, src: epitropos_collector }
+            - { pkg: epitropos, src: epitropos_reaper }
+            - { pkg: epitropos, src: epitropos_sentinel }
+            - { pkg: theatron, src: theatron }
+
+        # Setuid modes and owners come from the packing lists, not the stage.
+        - name: Package them
+          ansible.builtin.shell: |
+            set -eu -o pipefail
+            cd {{ work.path | quote }}
+            k=src/katagrapho/target/release e=src/epitropos/target/release t=src/theatron
+            if [ -n "$(find $k/ $e/ $t/backend/target/release/ $t/web/dist -maxdepth 1 -type l)" ] ||
+              [ -n "$(find $t/web/dist -type l)" ]; then
+              echo "symlink among the packaged files" >&2; exit 1
+            fi
+            for b in katagrapho katagrapho-keygen katagrapho-verify; do
+              install -m 0555 $k/$b stage-katagrapho/usr/local/bin/
+            done
+            for b in epitropos epitropos-collector epitropos-forward epitropos-live epitropos-play \
+              epitropos-reaper epitropos-sentinel; do
+              install -m 0555 $e/$b stage-epitropos/usr/local/bin/
+            done
+            install -m 0444 src/epitropos/sentinel/default-rules.toml \
+              stage-epitropos/usr/local/share/examples/epitropos/sentinel-rules.toml
+            install -m 0555 $t/backend/target/release/theatron-backend \
+              $t/backend/target/release/theatron-analyst stage-theatron/usr/local/bin/
+            cp -R $t/web/dist stage-theatron/var/www/theatron
+            chmod -R u=rwX,go=rX stage-theatron/var/www/theatron
+            files() { (cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort); }
+            account() { echo "@newgroup $1:$2"; echo "@newuser $1:$2:$1::$3:/var/empty:/sbin/nologin"; }
+            { account _katagrapho {{ uid.katagrapho }} 'katagrapho recorder'
+              echo '@newgroup _katagrapho-readers:{{ uid.katagrapho_readers }}'
+              echo '@owner _katagrapho'
+              echo '@group _katagrapho'
+              echo '@mode 6550'
+              echo 'bin/katagrapho'
+              echo '@owner'
+              echo '@group'
+              echo '@mode'
+              echo 'bin/katagrapho-keygen'
+              echo 'bin/katagrapho-verify'; } >katagrapho.plist
+            { echo '@newgroup _katagrapho:{{ uid.katagrapho }}'
+              account _session-proxy {{ uid.session_proxy }} 'epitropos session proxy'
+              account _epitropos-forward {{ uid.forward }} 'epitropos recording shipper'
+              account _epitropos-collector {{ uid.collector }} 'epitropos collector'
+              echo '@owner _session-proxy'
+              echo '@group _katagrapho'
+              echo '@mode 6551'
+              echo 'bin/epitropos'
+              echo '@owner'
+              echo '@group'
+              echo '@mode'
+              files stage-epitropos/usr/local | grep -v '^bin/epitropos$'
+              echo '@sample /etc/epitropos-sentinel/'
+              echo '@sample /etc/epitropos-sentinel/rules.toml'
+              echo '@rcscript ${RCDIR}/epitropos_collector'
+              echo '@rcscript ${RCDIR}/epitropos_reaper'
+              echo '@rcscript ${RCDIR}/epitropos_sentinel'; } >epitropos.plist
+            { account _theatron {{ uid.theatron }} 'theatron session viewer'
+              files stage-theatron/usr/local
+              echo '@rcscript ${RCDIR}/theatron'
+              echo '@cwd /var/www'
+              files stage-theatron/var/www; } >theatron.plist
+            echo 'Setuid recorder that encrypts and signs SSH session recordings.' >katagrapho.desc
+            echo 'Recording login shell for SSH sessions, with collector, sentinel, live view, reaper.' \
+              >epitropos.desc
+            echo 'Web viewer for epitropos session recordings, run by rc.d/theatron.' >theatron.desc
+            pkg_create -A amd64 -d katagrapho.desc \
+              -D COMMENT='SSH session recorder, commit {{ pkg.katagrapho.commit }}' \
+              -D FULLPKGPATH=local/katagrapho -D MAINTAINER={{ maintainer | quote }} \
+              -f katagrapho.plist -B stage-katagrapho -p /usr/local \
+              {{ pkg.katagrapho.name }}.tgz >/dev/null
+            pkg_create -A amd64 -d epitropos.desc \
+              -D COMMENT='SSH session recording proxy, commit {{ pkg.epitropos.commit }}' \
+              -D FULLPKGPATH=local/epitropos -D MAINTAINER={{ maintainer | quote }} -D RCDIR=/etc/rc.d \
+              -f epitropos.plist -B stage-epitropos -p /usr/local \
+              -P local/katagrapho:katagrapho-*:{{ pkg.katagrapho.name }} \
+              {{ pkg.epitropos.name }}.tgz >/dev/null
+            pkg_create -A amd64 -d theatron.desc \
+              -D COMMENT='Session recording viewer, commit {{ pkg.theatron.commit }}' \
+              -D FULLPKGPATH=local/theatron -D MAINTAINER={{ maintainer | quote }} -D RCDIR=/etc/rc.d \
+              -f theatron.plist -B stage-theatron -p /usr/local \
+              {{ pkg.theatron.name }}.tgz >/dev/null
+          changed_when: true
+
+        - name: Fetch them into the deployment's .build
+          ansible.builtin.fetch:
+            src: "{{ work.path }}/{{ item }}"
+            dest: "{{ bastion_project_dir }}/.build/{{ item }}"
+            flat: true
+          loop:
+            - "{{ pkg.katagrapho.name }}.tgz"
+            - "{{ pkg.epitropos.name }}.tgz"
+            - "{{ pkg.theatron.name }}.tgz"
+
+        # The roles find the package built from the pinned commit by these.
+        - name: Record which package each pinned commit became
+          ansible.builtin.copy:
+            content: "{{ pkg[item.name].name }}\n"
+            dest: "{{ bastion_project_dir }}/.build/{{ item.name }}-{{ item.ref }}.pkgname"
+            mode: "0644"
+          loop: "{{ sources }}"
+          loop_control:
+            label: "{{ item.name }}"
+          delegate_to: localhost
+          become: false
+      always:
+        - name: Remove the work directory
+          ansible.builtin.file:
+            path: "{{ work.path }}"
+            state: absent
+
+        - name: Remove the controller's work directory
+          ansible.builtin.file:
+            path: "{{ controller_work.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false

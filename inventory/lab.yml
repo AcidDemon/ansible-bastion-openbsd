@@ -47,6 +47,8 @@ all:
           inner_pf_stun_destinations: [192.168.57.1]
           inner_pf_icmp_destinations: [1.1.1.1, "2620:fe::fe"]
           inner_pf_tailnet_tcp: [7654]
+          inner_pf_web_tcp: [443]
+          inner_pf_tailnet_egress_tcp: [{ port: 11434, user: _epitropos-collector }]
           # The controller: no rate limit, no sshd penalties.
           inner_pf_trusted: [192.168.57.1]
           # deploy does not exist in the lab and gets no principals file.
@@ -57,3 +59,8 @@ all:
           unbound_magicdns: ["fd00:53::53"]
           # where bin/unlock and the tests find the lab's keydisk and keys
           lab_domain: ansible-bastion-openbsd_target
+          # Session recording runs once session_recording_theatron_recipient is
+          # given with -e (README, Session recording); Ansible's user is
+          # recorded so the lockout guard proves recording works.
+          session_recording_users: [labadmin]
+          session_recording_sentinel_identity: "{{ lookup('file', inventory_dir ~ '/../.vagrant/lab-recording.key') }}"

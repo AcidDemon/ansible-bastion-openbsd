@@ -1,0 +1,367 @@
+---
+# katagrapho and epitropos from the packages build_recording made: recorded
+# users get epitropos as their shell through a login class, recordings go
+# encrypted to /var/log/ssh-sessions, and the local collector, sentinel and
+# forwarder take them on to theatron.
+- name: Required values are set
+  ansible.builtin.assert:
+    that:
+      - session_recording_theatron_recipient | default('') | length > 0
+      - session_recording_sentinel_identity is defined
+    fail_msg: set session_recording_theatron_recipient and session_recording_sentinel_identity
+
+- name: Look for the packages
+  ansible.builtin.command: >-
+    pkg_info -e {{ session_recording_katagrapho_package | basename | regex_replace('\.tgz$', '') }}
+    -e {{ session_recording_epitropos_package | basename | regex_replace('\.tgz$', '') }}
+  register: session_recording_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install the packages
+  when: session_recording_installed.rc != 0
+  block:
+    - name: Copy them over
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /var/tmp/{{ item | basename }}
+        mode: "0600"
+      loop:
+        - "{{ session_recording_katagrapho_package }}"
+        - "{{ session_recording_epitropos_package }}"
+
+    # Built locally, so unsigned. Another build of an installed package
+    # replaces it, older or newer: the pin decides.
+    - name: Add them
+      ansible.builtin.shell: |
+        set -eu
+        for p in /var/tmp/{{ session_recording_katagrapho_package | basename }} \
+          /var/tmp/{{ session_recording_epitropos_package | basename }}; do
+          n=${p##*/}
+          if pkg_info -e "${n%-*}-*" >/dev/null; then
+            pkg_add -u -D unsigned -D downgrade "$p"
+          else
+            pkg_add -D unsigned "$p"
+          fi
+        done
+      changed_when: true
+      notify:
+        - Restart epitropos_collector
+        - Restart epitropos_sentinel
+
+    - name: Remove the copies
+      ansible.builtin.file:
+        path: /var/tmp/{{ item | basename }}
+        state: absent
+      loop:
+        - "{{ session_recording_katagrapho_package }}"
+        - "{{ session_recording_epitropos_package }}"
+
+- name: Users on the host
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Groups on the host
+  ansible.builtin.getent:
+    database: group
+
+- name: The packages' accounts and the recorded users exist
+  ansible.builtin.assert:
+    that:
+      - accounts | difference(ansible_facts.getent_passwd) | length == 0
+      - "'_katagrapho-readers' in ansible_facts.getent_group"
+    fail_msg: >-
+      missing users {{ accounts | difference(ansible_facts.getent_passwd) }} or group
+      _katagrapho-readers
+    quiet: true
+  vars:
+    accounts: >-
+      {{ ['_katagrapho', '_session-proxy', '_epitropos-forward', '_epitropos-collector']
+         + session_recording_users }}
+
+- name: The forwarder reads the recordings and the chain
+  ansible.builtin.user:
+    name: _epitropos-forward
+    groups: _katagrapho-readers
+    append: true
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.user | default('root') }}"
+    group: "{{ item.group | default(item.user | default('wheel')) }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - path: /etc/login.conf.d
+    - path: /etc/epitropos
+    - path: /etc/epitropos-collector
+    - path: /etc/epitropos-sentinel
+    - path: /var/lib
+    # setgid as on Linux; on OpenBSD new files take the directory's group
+    # anyway, so recordings and the chain belong to _katagrapho-readers.
+    - { path: /var/log/ssh-sessions, user: _katagrapho, group: _katagrapho-readers, mode: "2750" }
+    - { path: /var/lib/katagrapho, user: _katagrapho, group: _katagrapho-readers, mode: "2750" }
+    - { path: /var/lib/epitropos-forward, user: _epitropos-forward, mode: "0750" }
+    - { path: /var/lib/epitropos-collector, user: _epitropos-collector, mode: "0750" }
+    - { path: /var/lib/epitropos-collector/tls, user: _epitropos-collector, mode: "0750" }
+    - { path: /var/lib/epitropos-collector/senders, user: _epitropos-collector, mode: "0750" }
+    - { path: /var/lib/epitropos-collector/enrollments, user: _epitropos-collector, mode: "0750" }
+    - { path: /var/lib/epitropos-sentinel, user: _epitropos-collector, mode: "0750" }
+    # Traverse-only for everyone; the live mirror is ciphertext.
+    - { path: /var/run/epitropos, user: _session-proxy, mode: "2711" }
+    - { path: /var/run/epitropos/live, user: _session-proxy, mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+
+# /etc/rc empties /var/run at boot.
+- name: Recreate the runtime directories at boot
+  ansible.builtin.blockinfile:
+    path: /etc/rc.local
+    create: true
+    mode: "0644"
+    marker: "# {mark} epitropos runtime, role session_recording of acidnetworks.bastion_openbsd"
+    block: |
+      install -d -o _session-proxy -g _session-proxy -m 2711 /var/run/epitropos
+      install -d -o _session-proxy -g _session-proxy -m 0755 /var/run/epitropos/live
+
+# Never overwrites a key; re-asserts its owner and rebuilds a missing
+# signing.pub.
+- name: Signing key for katagrapho's manifests
+  ansible.builtin.command: /usr/local/bin/katagrapho-keygen --user _katagrapho --group _katagrapho
+  register: session_recording_keygen
+  changed_when: "'generated' in session_recording_keygen.stderr"
+
+- name: Collector configuration
+  ansible.builtin.copy:
+    content: |
+      [listen]
+      address = "127.0.0.1"
+      port = {{ session_recording_collector_port }}
+    dest: /etc/epitropos-collector/collector.toml
+    owner: root
+    group: wheel
+    mode: "0644"
+  notify: Restart epitropos_collector
+
+- name: Collector TLS key and enrolment secret
+  ansible.builtin.command: su -s /bin/sh _epitropos-collector -c '/usr/local/bin/epitropos-collector keygen'
+  args:
+    creates: /var/lib/epitropos-collector/tls/cert.pem
+
+- name: Sentinel configuration
+  ansible.builtin.copy:
+    content: |
+      [keys]
+      age_identity = {{ session_recording_sentinel_identity_path | to_json }}
+    dest: /etc/epitropos-sentinel/sentinel.toml
+    owner: root
+    group: wheel
+    mode: "0644"
+  notify: Restart epitropos_sentinel
+
+- name: Sentinel age identity
+  ansible.builtin.copy:
+    content: "{{ session_recording_sentinel_identity }}"
+    dest: "{{ session_recording_sentinel_identity_path }}"
+    owner: _epitropos-collector
+    group: _epitropos-collector
+    mode: "0400"
+  no_log: true
+  notify: Restart epitropos_sentinel
+
+- name: Sentinel signing key
+  ansible.builtin.command: >-
+    su -s /bin/sh _epitropos-collector -c '/usr/local/bin/epitropos-sentinel keygen --signing-only'
+  args:
+    creates: /var/lib/epitropos-sentinel/signing.key
+
+- name: Run the collector and the sentinel
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [epitropos_collector, epitropos_sentinel]
+
+- name: Ship recordings to the collector
+  ansible.builtin.cron:
+    name: epitropos-forward push
+    user: _epitropos-forward
+    minute: "{{ session_recording_forward_minute }}"
+    job: >-
+      [ ! -e /var/lib/epitropos-forward/collector.pem ] ||
+      /usr/local/bin/epitropos-forward push --once 2>&1 | logger -p daemon.info -t epitropos-forward
+
+- name: Retention script
+  ansible.builtin.copy:
+    src: recording-retention.sh
+    dest: /usr/local/libexec/recording-retention
+    owner: root
+    group: wheel
+    mode: "0555"
+
+# The old job deleted recordings epitropos-forward had not shipped yet.
+- name: Drop the old cleanup job
+  ansible.builtin.cron:
+    name: katagrapho cleanup
+    user: _katagrapho
+    state: absent
+
+# Each side reads only its own files: _epitropos-forward its cursor,
+# _katagrapho the head log and the recordings.
+- name: Delete old recordings that were shipped
+  ansible.builtin.cron:
+    name: recording retention
+    special_time: weekly
+    job: >-
+      su -s /bin/sh _epitropos-forward -c 'cat /var/lib/epitropos-forward/last_shipped.hash' 2>/dev/null |
+      su -s /bin/sh _katagrapho -c '/usr/local/libexec/recording-retention {{ session_recording_retention_days | int }}'
+
+- name: Process accounting
+  ansible.builtin.shell: |
+    set -eu
+    grep -qx accounting=YES /etc/rc.conf.local 2>/dev/null && exit 0
+    rcctl enable accounting
+    [ -f /var/account/acct ] || touch /var/account/acct
+    accton /var/account/acct
+    echo enabled
+  register: session_recording_acct
+  changed_when: "'enabled' in session_recording_acct.stdout"
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+- name: The collector listens
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ session_recording_collector_port }}"
+    timeout: 30
+
+# Staging copies: the guarded install below is what changes the host.
+- name: Render the login class
+  ansible.builtin.template:
+    src: login-class.j2
+    dest: /etc/login.conf.d/{{ session_recording_login_class }}.new
+    owner: root
+    group: wheel
+    mode: "0644"
+    # Checked together with login.conf, where its tc= points.
+    validate: sh -c 'cat /etc/login.conf "$1" >"$1.all" && cap_mkdb -f "$1.all" "$1.all"' _ %s
+  changed_when: false
+
+- name: Render the recorder configuration
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/epitropos/config.toml.new
+    owner: root
+    group: wheel
+    mode: "0644"
+  changed_when: false
+
+- name: Render the recipients
+  ansible.builtin.copy:
+    content: "{{ item.recipients | join('\n') }}\n"
+    dest: /etc/epitropos/{{ item.name }}.new
+    owner: root
+    group: wheel
+    mode: "0444"
+  loop:
+    - name: recording-recipients
+      recipients: "{{ [session_recording_theatron_recipient] + session_recording_extra_recipients }}"
+    - name: live-recipient
+      recipients: ["{{ session_recording_live_recipient }}"]
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+- name: Compare them with the files in place
+  ansible.builtin.shell: |
+    for f in {{ session_recording_files | join(' ') }}; do
+      if cmp -s "$f.new" "$f"; then rm "$f.new"; else echo "$f"; fi
+    done
+  vars:
+    session_recording_files:
+      - /etc/login.conf.d/{{ session_recording_login_class }}
+      - /etc/epitropos/config.toml
+      - /etc/epitropos/recording-recipients
+      - /etc/epitropos/live-recipient
+  register: session_recording_changed
+  changed_when: false
+
+- name: Login classes
+  ansible.builtin.command: >-
+    awk -F: '{ print $1 ":" $5 }' /etc/master.passwd
+  register: session_recording_classes
+  changed_when: false
+
+- name: Install, guarded by a rollback
+  when: session_recording_changed.stdout_lines or session_recording_moved
+  vars:
+    session_recording_old_class: "{{ dict(session_recording_classes.stdout_lines | map('split', ':')) }}"
+    session_recording_moved: >-
+      {{ session_recording_users
+         | reject('in', session_recording_old_class | dict2items
+                        | selectattr('value', 'eq', session_recording_login_class)
+                        | map(attribute='key') | list)
+         | list }}
+  block:
+    # Users' old classes and the old files come back after
+    # session_recording_rollback_seconds unless a new login below gets
+    # through.
+    - name: Install with the old state queued to come back
+      ansible.builtin.shell: |
+        set -eu
+        r=/var/run/session-recording-rollback
+        : >$r.sh
+        {% for u in session_recording_moved %}
+        echo 'usermod -L {{ session_recording_old_class[u] or "default" }} {{ u }}' >>$r.sh
+        {% endfor %}
+        for f in {{ session_recording_changed.stdout_lines | join(' ') }}; do
+          if [ -e "$f" ]; then
+            cp -p "$f" "$f.prev"
+            echo "mv -f $f.prev $f" >>$r.sh
+          else
+            echo "rm -f $f" >>$r.sh
+          fi
+        done
+        nohup sh -c "sleep {{ session_recording_rollback_seconds }}; sh $r.sh" </dev/null >/dev/null 2>&1 &
+        echo $! >$r.pid
+        for f in {{ session_recording_changed.stdout_lines | join(' ') }}; do
+          mv "$f.new" "$f"
+        done
+        {% for u in session_recording_moved %}
+        usermod -L {{ session_recording_login_class }} {{ u }}
+        {% endfor %}
+      changed_when: true
+
+    - name: Close the connection
+      ansible.builtin.meta: reset_connection
+
+    - name: A new SSH login still works
+      ansible.builtin.ping:
+      become: false
+      ignore_unreachable: true
+      register: session_recording_login
+
+    - name: Stop unless it did
+      ansible.builtin.assert:
+        that: not (session_recording_login.unreachable | default(false))
+        quiet: true
+
+    - name: Keep the new state
+      ansible.builtin.shell: |
+        set -eu
+        kill "$(cat /var/run/session-recording-rollback.pid)"
+        rm -f /var/run/session-recording-rollback.pid /var/run/session-recording-rollback.sh
+        for f in {{ session_recording_changed.stdout_lines | join(' ') }}; do
+          rm -f "$f.prev"
+        done
+      changed_when: true
+  rescue:
+    - name: Stop, the old state comes back
+      ansible.builtin.fail:
+        msg: >-
+          after the change {{ ansible_user }} cannot log in: login classes and the files
+          under /etc/login.conf.d and /etc/epitropos are rolled back within
+          {{ session_recording_rollback_seconds }} seconds. Check the recipients and
+          /var/log/authlog.

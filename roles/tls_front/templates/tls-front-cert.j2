@@ -1,0 +1,40 @@
+#!/bin/sh
+# Managed by acidnetworks.bastion_openbsd, role tls_front.
+# tls-front-cert run|renew: get or renew the certificate with lego.
+# lego calls it back with "install" after a new certificate is written.
+set -eu
+
+d={{ tls_front_domain }}
+state=/var/db/lego
+
+case ${1-} in
+run)
+	set -- run --run-hook "$0 install"
+	;;
+renew)
+	set -- renew --days 30 --renew-hook "$0 install"
+	;;
+install)
+	install -o root -g wheel -m 0644 "$state/certificates/$d.crt" "/etc/ssl/$d.crt"
+	install -o root -g wheel -m 0600 "$state/certificates/$d.key" "/etc/ssl/private/$d.key"
+	if rcctl check relayd >/dev/null; then
+		rcctl reload relayd
+	fi
+	exit 0
+	;;
+*)
+	echo "usage: $0 run|renew" >&2
+	exit 2
+	;;
+esac
+
+export CLOUDFLARE_DNS_API_TOKEN_FILE=/etc/lego/cloudflare-token
+exec /usr/local/bin/lego \
+	--accept-tos \
+	--email {{ tls_front_acme_email | quote }} \
+	--server {{ tls_front_acme_server | quote }} \
+	--path "$state" \
+	--dns cloudflare \
+	--dns.propagation-wait {{ tls_front_dns_propagation_wait }} \
+	--domains "$d" \
+	"$@"

@@ -27,7 +27,7 @@ PYTHONWARNINGS=ignore ansible-lint -q || fail ansible-lint
 
 # Scripts that run on OpenBSD are POSIX sh; bin/ runs on the controller and
 # names its own shell.
-shell_files=$(existing files/*/*.sh tests/*.sh tests/unit/*.sh scripts/*.sh)
+shell_files=$(existing files/*/*.sh roles/*/files/*.sh tests/*.sh tests/unit/*.sh scripts/*.sh)
 controller_files=$(existing bin/*)
 if [ -n "$shell_files$controller_files" ]; then
 	step shellcheck
@@ -44,5 +44,8 @@ if [ -n "$playbooks" ]; then
 		ansible-playbook --syntax-check "$p" >/dev/null || fail "syntax-check $p"
 	done
 fi
+
+step recording-retention
+sh tests/test-recording-retention.sh || fail recording-retention
 
 step finished

@@ -50,3 +50,23 @@ jose_sha256: 1d055c445392aa48d709ecd6e56220384ae2b480496e270818bddf1f219c8659
 tang_version: "16"
 tang_sha256: 2c205254265fdd211ebfc44920d5c0b1e7be4ad2a8deb33bae48861f80debb67
 tang_uid: 879
+
+# Session recording: build_recording builds these commits into OpenBSD
+# packages, versioned <name>_version.<commit time>, which create their
+# accounts with these ids (above the ports tree's, which end at 906).
+katagrapho_git_url: https://github.com/AcidDemon/katagrapho
+katagrapho_git_ref: 0851443ce596b842d9cbaf683fc7ace903defd62
+katagrapho_version: "0.3.0"
+epitropos_git_url: https://github.com/AcidDemon/epitropos
+epitropos_git_ref: 64efe68248f807d554825b79fcb5591606ead32c
+epitropos_version: "0.1.0"
+# Private: fetched with the controller's SSH key.
+theatron_git_url: git@github.com:AcidDemon/theatron-v2.git
+theatron_git_ref: ad1d6833fa71daf53783341855e391e3650628c0
+theatron_version: "0.0.0"
+katagrapho_uid: 990
+katagrapho_readers_gid: 991
+session_proxy_uid: 992
+epitropos_forward_uid: 993
+epitropos_collector_uid: 994
+theatron_uid: 995

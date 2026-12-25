@@ -1,0 +1,5 @@
+---
+- name: Restart theatron
+  ansible.builtin.service:
+    name: theatron
+    state: restarted

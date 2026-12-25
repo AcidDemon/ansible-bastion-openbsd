@@ -1,0 +1,31 @@
+---
+# Required, from the inventory: theatron_oidc_issuer (ends in /); inner.yml
+# runs the role only where it is set. theatron_public_url, the address
+# browsers use (https://<name>, no path). Secrets: theatron_oidc_env,
+# THEATRON_OIDC_CLIENT_SECRET=<secret> as one line; theatron_identity, the age
+# identity the live mirror and the recordings are encrypted to.
+
+# From build_recording, with the _theatron account, rc.d/theatron and the web
+# build in /var/www/theatron, which tls_front serves.
+theatron_package: >-
+  {{ bastion_project_dir }}/.build/{{ lookup('ansible.builtin.file',
+  bastion_project_dir ~ '/.build/theatron-' ~ theatron_git_ref ~ '.pkgname') }}.tgz
+theatron_bind: 127.0.0.1:8730
+theatron_oidc_client_id: theatron
+theatron_oidc_redirect_uri: "{{ theatron_public_url }}/api/auth/callback"
+# The IdP's subject that becomes Security admin on its first sign-in.
+theatron_bootstrap_admin: ""
+
+# The collector's store, read through the collector's group; the analyst runs
+# as the collector's user to write its notes next to the recordings.
+theatron_collector_root: /var/lib/epitropos-collector
+theatron_collector_user: _epitropos-collector
+theatron_collector_group: _epitropos-collector
+theatron_live_dir: /var/run/epitropos/live
+
+# The analyst needs an OpenAI-compatible API (e.g. Ollama's /v1).
+theatron_analyst: false
+theatron_analyst_llm_url: ""
+theatron_analyst_model: qwen2.5:14b
+# Needs a context of 8192 tokens on the LLM server (Ollama's default is 2048).
+theatron_analyst_max_chars: 12000

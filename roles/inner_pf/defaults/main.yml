@@ -5,6 +5,9 @@
 inner_pf_public_tcp: [22]
 inner_pf_conn_rate: "{{ outer_pf_conn_rate }}"
 inner_pf_bruteforce_expire: 86400
+# TCP ports open to everyone without the rate limit, for HTTPS: a browser
+# opens several connections per page. Sources in <bruteforce> stay out.
+inner_pf_web_tcp: []
 # Admin addresses that reach the public ports without the rate limit and are
 # never put in <bruteforce>. The tailnet always is.
 inner_pf_trusted: []
@@ -21,6 +24,9 @@ inner_pf_tailscale_port: 41641
 inner_pf_dns_servers: [1.1.1.1, 9.9.9.9, "2606:4700:4700::1111", "2620:fe::fe"]
 inner_pf_magicdns: [100.100.100.100, "fd7a:115c:a1e0::53"]
 inner_pf_ssh_destinations: []
+# TCP ports on the tailnet that one local user may reach, e.g. an LLM server
+# for theatron's analyst: [{port: 11434, user: _epitropos-collector}].
+inner_pf_tailnet_egress_tcp: []
 inner_pf_stun_destinations: []
 inner_pf_icmp_destinations: []
 

@@ -1,0 +1,26 @@
+# Managed by acidnetworks.bastion_openbsd, role tls_front. The next inner.yml
+# run replaces local changes.
+{% set api = tls_front_api.rsplit(':', 1) %}
+table <api> { {{ api[0] }} }
+table <web> { 127.0.0.1 }
+
+http protocol https {
+	tls keypair "{{ tls_front_domain }}"
+
+	match response header set "Strict-Transport-Security" value "{{ tls_front_hsts }}"
+	match response header set "Content-Security-Policy" value "{{ tls_front_csp }}"
+	match response header set "X-Content-Type-Options" value "nosniff"
+	match response header set "X-Frame-Options" value "DENY"
+	match response header set "Referrer-Policy" value "strict-origin-when-cross-origin"
+
+	match request path "/api/*" forward to <api>
+}
+{% for addr in tls_front_listen %}
+
+relay https{{ loop.index }} {
+	listen on {{ addr }} port {{ tls_front_port }} tls
+	protocol https
+	forward to <web> port {{ tls_front_httpd_port }}
+	forward to <api> port {{ api[1] }}
+}
+{% endfor %}

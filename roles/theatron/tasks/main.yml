@@ -1,0 +1,130 @@
+---
+# Theatron from an unsigned package, on 127.0.0.1 behind tls_front. One file
+# carries its settings and the OIDC client secret: rc.d starts it through
+# su -l, which drops the environment, and the backend reads that file itself.
+- name: Look for the package
+  ansible.builtin.command: pkg_info -e {{ theatron_package | basename | regex_replace('\.tgz$', '') }}
+  register: theatron_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install the package
+  when: theatron_installed.rc != 0
+  block:
+    - name: Copy it over
+      ansible.builtin.copy:
+        src: "{{ theatron_package }}"
+        dest: /var/tmp/{{ theatron_package | basename }}
+        mode: "0600"
+
+    # Another build of an installed theatron replaces it, older or newer.
+    - name: Add it
+      ansible.builtin.shell: |
+        set -eu
+        p=/var/tmp/{{ theatron_package | basename }}
+        if pkg_info -e 'theatron-*' >/dev/null; then
+          pkg_add -u -D unsigned -D downgrade "$p"
+        else
+          pkg_add -D unsigned "$p"
+        fi
+      changed_when: true
+      notify: Restart theatron
+
+    - name: Remove the copy
+      ansible.builtin.file:
+        path: /var/tmp/{{ theatron_package | basename }}
+        state: absent
+
+- name: Let it read the collector's store
+  ansible.builtin.user:
+    name: _theatron
+    groups: "{{ theatron_collector_group }}"
+    append: true
+  notify: Restart theatron
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/theatron, owner: root, group: wheel, mode: "0755" }
+    - { path: /var/db/theatron, owner: _theatron, group: _theatron, mode: "0700" }
+
+# The backend refuses an environment file that group or others can read. The
+# analyst runs as another user and gets its own copy of the identity.
+- name: Settings and the OIDC client secret
+  ansible.builtin.template:
+    src: theatron.env.j2
+    dest: /etc/theatron/theatron.env
+    owner: _theatron
+    group: _theatron
+    mode: "0400"
+  no_log: true
+  notify: Restart theatron
+
+- name: Identity
+  ansible.builtin.copy:
+    content: "{{ theatron_identity }}"
+    dest: /etc/theatron/{{ item.name }}
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "0400"
+  loop:
+    - { name: identity, owner: _theatron, group: _theatron }
+    - { name: analyst-identity, owner: "{{ theatron_collector_user }}", group: "{{ theatron_collector_group }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.name == 'identity' or theatron_analyst
+  no_log: true
+  notify: Restart theatron
+
+# rcctl only takes flags for an enabled service.
+- name: Enable theatron
+  ansible.builtin.service:
+    name: theatron
+    enabled: true
+
+- name: Read the service flags
+  ansible.builtin.command: rcctl get theatron flags
+  register: theatron_flags
+  changed_when: false
+
+- name: Pass the settings file
+  ansible.builtin.command: rcctl set theatron flags --env-file /etc/theatron/theatron.env
+  when: theatron_flags.stdout != '--env-file /etc/theatron/theatron.env'
+  changed_when: true
+  notify: Restart theatron
+
+- name: Run theatron
+  ansible.builtin.service:
+    name: theatron
+    state: started
+
+# -s: a sweep still running when the next one is due is not started twice.
+- name: Analyst sweep
+  ansible.builtin.cron:
+    name: theatron-analyst
+    user: "{{ theatron_collector_user }}"
+    minute: "*/5"
+    job: >-
+      -ns /usr/local/bin/theatron-analyst
+      --identity /etc/theatron/analyst-identity
+      --llm {{ theatron_analyst_llm_url | quote }}
+      --model {{ theatron_analyst_model | quote }}
+      --max-chars {{ theatron_analyst_max_chars }}
+      --sweep {{ theatron_collector_root | quote }}
+    state: "{{ 'present' if theatron_analyst else 'absent' }}"
+
+- name: Apply changes before checking
+  ansible.builtin.meta: flush_handlers
+
+- name: Theatron answers
+  ansible.builtin.uri:
+    url: http://{{ theatron_bind }}/api/health
+  register: theatron_health
+  until: theatron_health.status == 200
+  retries: 6
+  delay: 5

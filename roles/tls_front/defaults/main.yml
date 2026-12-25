@@ -1,0 +1,41 @@
+---
+# relayd terminates TLS for tls_front_domain and adds the security headers;
+# /api/ goes to theatron, everything else to httpd on loopback, which serves
+# the web build. The certificate comes from Let's Encrypt over DNS-01 at
+# Cloudflare (lego), so nothing listens on port 80.
+# Required, from the inventory: tls_front_acme_email (inner.yml runs the role
+# only where it is set), and tls_front_acme_accept_tos: true to accept Let's
+# Encrypt's terms. Secret:
+# tls_front_cloudflare_dns_api_token, a token with Zone.DNS edit on the zone.
+tls_front_domain: "{{ theatron_public_url | urlsplit('hostname') }}"
+tls_front_port: 443
+tls_front_listen: [0.0.0.0, "::"]
+tls_front_acme_accept_tos: false
+# Fetched from the controller after every run; empty skips it.
+tls_front_check_url: https://{{ tls_front_domain }}/api/health
+tls_front_acme_server: https://acme-v02.api.letsencrypt.org/directory
+# Cloudflare's TXT records are served long before this; lego then checks no
+# nameserver itself, so it needs no DNS but unbound's.
+tls_front_dns_propagation_wait: 90s
+
+tls_front_api: "{{ theatron_bind | default('127.0.0.1:8730') }}"
+tls_front_httpd_port: 8080
+# Inside httpd's chroot, /var/www.
+tls_front_web_root: /theatron
+
+tls_front_hsts: max-age=31536000
+# The inline script in index.html sets the theme before the first paint;
+# its hash changes when it does. xterm.js adds <style> elements, the replay
+# decrypts in a module worker, the QR code and the favicon are data: URIs.
+tls_front_csp: >-
+  default-src 'none';
+  script-src 'self' 'sha256-APuFjHsSgRn0FfhOUX8oqW9kTtZxkC6rEpQ7bRu0yvM=';
+  style-src 'self' 'unsafe-inline';
+  img-src 'self' data:;
+  font-src 'self';
+  connect-src 'self';
+  worker-src 'self';
+  manifest-src 'self';
+  base-uri 'none';
+  form-action 'self';
+  frame-ancestors 'none'

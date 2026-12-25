@@ -1,0 +1,10 @@
+---
+- name: Restart epitropos_collector
+  ansible.builtin.service:
+    name: epitropos_collector
+    state: restarted
+
+- name: Restart epitropos_sentinel
+  ansible.builtin.service:
+    name: epitropos_sentinel
+    state: restarted
